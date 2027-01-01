@@ -16,6 +16,10 @@ Both capture the screen, run a Metal shader and show the result on top (measured
 
 The colour numbers are measured on the signal the Mac sends, not on the light leaving the monitor.
 
+## Download
+
+[TCL-Glow.zip](https://github.com/pooost/tcl-glow/releases/latest/download/TCL-Glow.zip) (Apple Silicon, macOS 15 or later). It is not checked by Apple, so macOS blocks it the first time: open it once, then System Settings → Privacy & Security → **Open Anyway**.
+
 ## Build
 
 Needs an Apple Silicon Mac, macOS 15 or later and Xcode. Only tested on macOS 27 with an M1 Max.
@@ -42,6 +46,8 @@ Uses an iPhone as a live camera (Continuity Camera) to match the monitor's white
 Tested on simulated camera pictures so far (`tclglow --simulate`), where it brought known tints of 11 to 21% down to about 1 to 4%, with blur and camera noise added. Not yet confirmed with a real phone.
 
 ### Use a match on another Mac
+
+Easiest: in the app, **COLOUR MATCH → my TCL colours** switches one real phone match on and off. It is built in, or your own once you have made one. Without the app:
 
 [`presets/TCL-27C3A-Pro-matched.icc`](https://github.com/pooost/tcl-glow/raw/main/presets/TCL-27C3A-Pro-matched.icc) is one real phone match saved as a macOS colour profile. It needs no app.
 

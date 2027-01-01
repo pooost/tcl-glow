@@ -7,6 +7,7 @@ import SwiftUI
 import Vision
 
 struct Cal: Codable, Equatable { var g = [1.0, 1.0, 1.0], e = [0.0, 0.0, 0.0], on = false      // per channel: output = x * g * x^e
+  static let tcl = Cal(g: [1.0759, 1.0085, 0.7764], e: [0.0396, 0.0031, -0.12], on: true)      // a real phone match of one 27C3A Pro, built in so that any Mac can use it
   func f(_ c: Int, _ x: Double) -> Double { g[c] * pow(min(max(x, 1e-4), 1), e[c]) } }
 let RAMP = [0, 0.01, 0.03, 0.06, 0.1, 0.16, 0.24, 0.34, 0.46, 0.6, 0.78, 1.0], STEPS = [0.08, 0.2, 0.45, 0.9]
 enum Board { // first one giant QR code per screen, so the phone can find it from far away; then, in the same place, 7 x 4 grey patches
