@@ -37,7 +37,7 @@ Turn on HDR for the monitor in System Settings → Displays. Both modes need Scr
 
 ## Phone match
 
-Uses an iPhone as a live camera (Continuity Camera) to match the monitor's whites and greys to the MacBook's display. Both screens are in the same picture and the MacBook shows a known grey ramp, so the phone's exposure, white balance and tone curve mostly cancel out. Each screen first shows one giant code so the phone can find both from a distance, then grey patches. It corrects tint only, not strong colours, and it is not a replacement for a colorimeter.
+Uses an iPhone as a live camera (Continuity Camera) to match the monitor's whites and greys to the MacBook's display. Both screens are in the same picture and the MacBook shows a known grey ramp, so the phone's exposure, white balance and tone curve mostly cancel out. Each screen first shows one giant code so the phone can find both from a distance, then grey patches. It starts by itself once it sees both, follows small hand movements, makes a sound when it is done and keeps the result if it is better. It corrects tint only, not strong colours, and it is not a replacement for a colorimeter.
 
 Tested on simulated camera pictures so far (`tclglow --simulate`), where it brought known tints of 11 to 21% down to about 1 to 4%, with blur and camera noise added. Not yet confirmed with a real phone.
 
