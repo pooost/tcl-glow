@@ -41,6 +41,15 @@ Uses an iPhone as a live camera (Continuity Camera) to match the monitor's white
 
 Tested on simulated camera pictures so far (`tclglow --simulate`), where it brought known tints of 11 to 21% down to about 1 to 4%, with blur and camera noise added. Not yet confirmed with a real phone.
 
+### Use a match on another Mac
+
+[`presets/TCL-27C3A-Pro-matched.icc`](https://github.com/pooost/tcl-glow/raw/main/presets/TCL-27C3A-Pro-matched.icc) is one real phone match saved as a macOS colour profile. It needs no app.
+
+1. Download it and put it in `~/Library/ColorSync/Profiles` (Finder → Go → Go to Folder).
+2. System Settings → Displays → choose the monitor → Color profile → **TCL 27C3A Pro matched**. Reopen System Settings if it is not in the list.
+
+It lowers blue and green to reach the match, so white is about 7% dimmer or a little more. It was made for one monitor in one picture mode, next to one MacBook: another unit can look wrong. Don't combine it with phone match in the app, or the correction is applied twice. To undo it, choose the monitor's own profile again. Not yet tested with HDR on.
+
 ## Good to know
 
 - Local AI is Apple's built-in Vision image classifier. It adjusts brightness, highlights and blacks, never colour.
