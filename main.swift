@@ -12,7 +12,7 @@ import Vision
 let SHADER = """
 #include <metal_stdlib>
 using namespace metal;
-struct U { float gain, high, room, sharp, from, size, black, contrast, shadow, sat, warm, split; };
+struct U { float gain, high, room, sharp, from, size, black, contrast, shadow, sat, warm, split, gr, gg, gb, er, eg, eb; };
 struct V { float4 p [[position]]; float2 uv; };
 vertex V vs(uint i [[vertex_id]]) { float2 q = float2((i << 1) & 2, i & 2); V o; o.p = float4(q * 2 - 1, 0, 1); o.uv = float2(q.x, 1 - q.y); return o; }
 // the capture arrives PQ-coded, the only format that keeps values above normal white. 1.0 here = normal white (100 in PQ terms)
@@ -42,12 +42,13 @@ fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture
   c *= k;
   if (u.sat != 1) c = max(mix(float3(lum(c)), c, u.sat), 0.0);
   if (u.warm != 0) { float3 w = u.warm > 0 ? float3(1, 1 - .10 * u.warm, 1 - .32 * u.warm) : float3(1 + .18 * u.warm, 1 + .06 * u.warm, 1); c *= w; }
+  { float3 x = clamp(c, 1e-4, 1.0); c *= float3(u.gr, u.gg, u.gb) * pow(x, float3(u.er, u.eg, u.eb)); }        // phone match: evens out the monitor's own tint
   float top = max(c.r, max(c.g, c.b)), knee = u.room * .85;    // near the panel limit: ease down all channels together, never clip one colour
   if (top > knee) { float o = knee + (u.room - knee) * (1 - exp(-(top - knee) / (u.room - knee))); c *= o / top; }
   return float4(c, 1);
 }
 """
-struct U { var gain: Float, high: Float, room: Float, sharp: Float, from: Float = 0.55, size: Float = 1, black: Float = 0, contrast: Float = 0, shadow: Float = 0, sat: Float = 1, warm: Float = 0, split: Float = 0 }
+struct U { var gain: Float, high: Float, room: Float, sharp: Float, from: Float = 0.55, size: Float = 1, black: Float = 0, contrast: Float = 0, shadow: Float = 0, sat: Float = 1, warm: Float = 0, split: Float = 0, gr: Float = 1, gg: Float = 1, gb: Float = 1, er: Float = 0, eg: Float = 0, eb: Float = 0 }
 struct Params: Codable, Equatable { var gain = 1.6, high = 0.7, from = 0.55, size = 1.0, peak = 1.0, black = 0.0, shadow = 0.0, contrast = 0.0, sharp = 0.0, sat = 1.0, warm = 0.0, ai = false, aiAmount = 0.7 }
 let PRESETS: [(String, String, Params)] = [
   ("Accurate", "exact colour, just brighter", Params(high: 0)),
@@ -70,7 +71,7 @@ func metalLayer(_ w: NSWindow, _ px: CGSize) -> CAMetalLayer {
 
 enum Mode: String { case off, light, enhanced }
 final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
-  var mode = Mode.off, p = Params(), split = 0.0, aiSays = "", aiGain = 1.0, aiHigh = 1.0, aiBlack = 0.0, room = 1.0, note = "", changed: () -> Void = {}
+  var mode = Mode.off, p = Params(), cal = Cal(), split = 0.0, aiSays = "", aiGain = 1.0, aiHigh = 1.0, aiBlack = 0.0, room = 1.0, note = "", changed: () -> Void = {}
   private var win: NSWindow?, layer: CAMetalLayer?, stream: SCStream?, pipe: MTLRenderPipelineState?, cache: CVMetalTextureCache?, mips: MTLTexture?, gen = 0
   private let work = DispatchQueue(label: "glow.render", qos: .userInteractive), lock = NSLock(); private var u = U(gain: 1, high: 0, room: 1, sharp: 0), beat = CACurrentMediaTime(), shown = false
   private(set) var frames = 0, gpu = 0.0
@@ -84,7 +85,7 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
   var gain: Double { get { p.gain } set { p.gain = newValue } }
   var high: Double { get { p.high } set { p.high = newValue } }
   func push() { let on = p.ai && mode == .enhanced, k = p.aiAmount, top = max(1, room * p.peak), g = min(max(0.5, p.gain * (on ? 1 + (aiGain - 1) * k : 1)), mode == .light ? room : top)
-    lock.lock(); u = U(gain: Float(g), high: Float(min(1, p.high * (on ? 1 + (aiHigh - 1) * k : 1))), room: Float(top), sharp: Float(p.sharp), from: Float(p.from), size: Float(p.size), black: Float(min(1, p.black + (on ? aiBlack * k : 0))), contrast: Float(p.contrast), shadow: Float(p.shadow), sat: Float(p.sat), warm: Float(p.warm), split: Float(split)); lock.unlock(); if mode == .light { work.async { self.flat(g) } } else if mode == .enhanced { work.async { self.redraw() } } }
+    lock.lock(); u = U(gain: Float(g), high: Float(min(1, p.high * (on ? 1 + (aiHigh - 1) * k : 1))), room: Float(top), sharp: Float(p.sharp), from: Float(p.from), size: Float(p.size), black: Float(min(1, p.black + (on ? aiBlack * k : 0))), contrast: Float(p.contrast), shadow: Float(p.shadow), sat: Float(p.sat), warm: Float(p.warm), split: Float(split)); if cal.on { u.gr = Float(cal.g[0]); u.gg = Float(cal.g[1]); u.gb = Float(cal.g[2]); u.er = Float(cal.e[0]); u.eg = Float(cal.e[1]); u.eb = Float(cal.e[2]) }; lock.unlock(); if mode == .light { work.async { self.flat(g) } } else if mode == .enhanced { work.async { self.redraw() } } }
   // ---- local AI: Apple's on-device image classifier (Vision) looks at a small copy of the screen every 1.5 s. It only moves brightness, highlights and black depth, never colour
   private var goal = (1.0, 1.0, 0.0), aiBusy = false, aiAt = 0.0, seen = 0
   private let brain = DispatchQueue(label: "glow.ai", qos: .utility), ci = CIContext(options: [.cacheIntermediates: false])
@@ -153,10 +154,12 @@ final class Model: ObservableObject {
   @Published var p = Params() { didSet { if !quiet, p != oldValue, let a = app { a.glow.p = p; a.save() } } }
   @Published var split = 0.0 { didSet { if !quiet, split != oldValue, let g = app?.glow { g.split = split; g.push() } } }
   @Published var says = ""
+  @Published var area = false { didSet { if !quiet, area != oldValue { app?.D.set(area, forKey: "shotArea") } } }
+  @Published var cal = Cal() { didSet { if !quiet, cal != oldValue { app?.setCal(cal) } } }
   @Published var note = ""
   @Published var room = 1.0
   @Published var mine: [String: Params] = [:]
-  func load() { guard let g = app?.glow else { return }; quiet = true; if mode != g.mode { mode = g.mode }; if p != g.p { p = g.p }; if split != g.split { split = g.split }; says = g.aiSays; note = g.note; room = g.room; if let d = app?.D.data(forKey: "mine"), let m = try? JSONDecoder().decode([String: Params].self, from: d) { mine = m }; quiet = false }
+  func load() { guard let g = app?.glow else { return }; quiet = true; if mode != g.mode { mode = g.mode }; if p != g.p { p = g.p }; if split != g.split { split = g.split }; says = g.aiSays; area = app?.D.bool(forKey: "shotArea") ?? false; if cal != g.cal { cal = g.cal }; note = g.note; room = g.room; if let d = app?.D.data(forKey: "mine"), let m = try? JSONDecoder().decode([String: Params].self, from: d) { mine = m }; quiet = false }
   func keep(_ n: String) { mine[n] = p; store() }
   func drop(_ n: String) { mine[n] = nil; store() }
   private func store() { if let d = try? JSONEncoder().encode(mine) { app?.D.set(d, forKey: "mine") } }
@@ -197,6 +200,8 @@ struct Panel: View { @ObservedObject var m: Model
     Card("PRESETS", Color(red: 1, green: 0.95, blue: 0.7), open: true) { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 9) { ForEach(PRESETS, id: \.0) { q in Button(q.0.lowercased()) { m.app?.apply(q.2) }.buttonStyle(Pill()).help(q.1) } }
       if !m.mine.isEmpty { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 9) { ForEach(m.mine.keys.sorted(), id: \.self) { k in Button("♥ " + k) { if let q = m.mine[k] { m.app?.apply(q) } }.buttonStyle(Pill(fill: PINK)).contextMenu { Button("Delete") { m.drop(k) } } } } }
       HStack(spacing: 8) { TextField("name", text: $name, prompt: Text("name my look").foregroundStyle(INK.opacity(0.5))).textFieldStyle(.plain).font(F(11.5)).foregroundStyle(INK).padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.white)).overlay(Capsule().strokeBorder(INK, lineWidth: 2)); Button("♥ save") { let n = name.trimmingCharacters(in: .whitespaces); if !n.isEmpty { m.keep(n); name = "" } }.buttonStyle(Pill(fill: PINK)).frame(width: 84) } }
+    Card("SCREENSHOT", open: true) { HStack(spacing: 9) { Button("whole screen") { m.area = false }.buttonStyle(Pill(on: !m.area)); Button("pick area") { m.area = true }.buttonStyle(Pill(on: m.area)) }; Text("⌃⌥⌘S copies it, silently. Add ⇧ for the other kind").font(F(10, .medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK) }
+    Card("PHONE MATCH", Color(red: 0.86, green: 1, blue: 0.86)) { Text("uses your iPhone to match the TCL's whites and greys to the MacBook").font(F(10, .medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK); Button("start") { m.app?.phoneMatch() }.buttonStyle(Pill(fill: SUN)); if m.cal.g != [1, 1, 1] { Button(m.cal.on ? "match: on" : "match: off") { m.cal.on.toggle() }.buttonStyle(Pill(on: m.cal.on)) } }
     if m.mode != .enhanced { Text("everything below needs enhanced ↑").font(F(10.5)).frame(maxWidth: .infinity) }
     Group {
       Card("LOCAL AI", Color(red: 0.8, green: 0.93, blue: 1), open: true) { Button(m.p.ai ? "on: watching the screen" : "off: tap to let it adjust") { m.p.ai.toggle() }.buttonStyle(Pill(on: m.p.ai)).accessibilityLabel("local AI").accessibilityValue(m.p.ai ? "on" : "off"); if m.p.ai { Text(m.says.isEmpty ? "looking…" : m.says).font(F(10, .medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK); Row(t: "strength", help: "moves light and blacks, never colour", v: $m.p.aiAmount, r: 0...1, d: 0.7) } }
@@ -211,14 +216,19 @@ struct Panel: View { @ObservedObject var m: Model
 final class App: NSObject, NSApplicationDelegate {
   let glow = Glow(), D = UserDefaults.standard; var item: NSStatusItem!, hot: EventHotKeyRef?, resume = Mode.off
   func applicationDidFinishLaunching(_ n: Notification) {
+    if CommandLine.arguments.contains("--simulate") { simulate(); print("cameras:", Eye.phones().map { $0.localizedName }); exit(0) }
     if let i = CommandLine.arguments.firstIndex(of: "--look") { for f in CommandLine.arguments[(i + 1)...] { if let im = NSImage(contentsOfFile: f)?.cgImage(forProposedRect: nil, context: nil, hints: nil) { let t = CACurrentMediaTime(), r = Glow.look(im); print((f as NSString).lastPathComponent, "->", r.kind, r.words, String(format: "%.0f ms", (CACurrentMediaTime() - t) * 1000)) } }; exit(0) }
     if CommandLine.arguments.contains("--measure") { Task { @MainActor in await measure(glow) }; return }
-    D.register(defaults: ["mode": "light", "lastOn": "light"]); if let d = D.data(forKey: "params"), let q = try? JSONDecoder().decode(Params.self, from: d) { glow.p = q }; ui.app = self; ui.load()
+    D.register(defaults: ["mode": "light", "lastOn": "light"]); if let d = D.data(forKey: "params"), let q = try? JSONDecoder().decode(Params.self, from: d) { glow.p = q }; if let d = D.data(forKey: "cal"), let q = try? JSONDecoder().decode(Cal.self, from: d) { glow.cal = q }; ui.app = self; ui.load()
     if CommandLine.arguments.contains("--controls") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.controls() } }
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item.button?.target = self; item.button?.action = #selector(tap); item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp]); glow.changed = { [weak self] in self?.draw(); self?.ui.load() }; draw(); glow.set(Mode(rawValue: D.string(forKey: "mode")!) ?? .light)
     let c = NSWorkspace.shared.notificationCenter; c.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { _ in self.resume = self.glow.mode; self.glow.set(.off) }; c.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.glow.mode == .off { self.glow.set(self.resume) } } }
     var size = tcl()?.frame; NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in let f = tcl()?.frame; if f != size { size = f; let m = Mode(rawValue: self.D.string(forKey: "mode")!) ?? .off; if f != nil { self.glow.set(m) } } }
-    var sp = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), { _, _, p in Unmanaged<App>.fromOpaque(p!).takeUnretainedValue().flip(); return noErr }, 1, &sp, Unmanaged.passUnretained(self).toOpaque(), nil); RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x474C4F57, id: 1), GetApplicationEventTarget(), 0, &hot) }
+    if let i = CommandLine.arguments.firstIndex(of: "--shot-test") { Shot.testFile = CommandLine.arguments[i + 1]; DispatchQueue.main.asyncAfter(deadline: .now() + 3) { let t = CACurrentMediaTime(); Shot.take(area: false, skip: self.glow.id) { print("shot failed") }; Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in if FileManager.default.fileExists(atPath: Shot.testFile!) { print(String(format: "shot ready in %.0f ms", (CACurrentMediaTime() - t) * 1000)); exit(0) } } } }
+    if CommandLine.arguments.contains("--boards") { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.phoneMatch() }; DispatchQueue.main.asyncAfter(deadline: .now() + 6) { exit(0) } }
+    var sp = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), { _, e, p in let me = Unmanaged<App>.fromOpaque(p!).takeUnretainedValue(); var k = EventHotKeyID(); GetEventParameter(e, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &k); if k.id == 1 { me.flip() } else { me.shoot(other: k.id == 3) }; return noErr }, 1, &sp, Unmanaged.passUnretained(self).toOpaque(), nil); RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x474C4F57, id: 1), GetApplicationEventTarget(), 0, &hot)
+    for (i, x) in [(UInt32(2), 0), (UInt32(3), shiftKey)] { var h: EventHotKeyRef?; RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey | cmdKey | x), EventHotKeyID(signature: 0x474C4F57, id: i), GetApplicationEventTarget(), 0, &h) } }
+  func shoot(other: Bool) { let area = D.bool(forKey: "shotArea") != other; Shot.take(area: area, skip: glow.mode == .off ? 0 : glow.id) { self.glow.note = "screenshots need Screen Recording permission"; self.ui.load() } }
   func choose(_ m: Mode) { glow.note = ""; if m == .enhanced && !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }; D.set(m.rawValue, forKey: "mode"); if m != .off { D.set(m.rawValue, forKey: "lastOn") }; glow.set(m) }
   func flip() { choose(glow.mode == .off ? Mode(rawValue: D.string(forKey: "lastOn")!) ?? .light : .off) }
   let pop = NSPopover()
@@ -226,7 +236,9 @@ final class App: NSObject, NSApplicationDelegate {
   @objc func tap() { if NSApp.currentEvent?.type == .rightMouseUp { flip() } else { controls() } }      // right-click = quick on / off
   func apply(_ q: Params) { var n = q; n.ai = glow.p.ai; n.aiAmount = glow.p.aiAmount; glow.p = n; save(); if glow.mode != .enhanced { choose(.enhanced) }; ui.load() }   // the AI switch stays as you set it
   func save() { if let d = try? JSONEncoder().encode(glow.p) { D.set(d, forKey: "params") }; glow.push() }
-  let ui = Model()
+  let ui = Model(); var eye: Eye?
+  func setCal(_ c: Cal) { glow.cal = c; if let d = try? JSONEncoder().encode(c) { D.set(d, forKey: "cal") }; glow.push(); ui.load() }
+  func phoneMatch() { guard eye == nil else { return }; pop.performClose(nil); let was = glow.mode; glow.set(.off); let e = Eye(); eye = e; e.done = { c in self.eye = nil; if let c { self.setCal(c); self.choose(.enhanced) } else { self.glow.set(was) } }; if let n = e.start() { eye = nil; glow.set(was); glow.note = n; ui.load() } }
   @objc func controls() { if pop.isShown { pop.performClose(nil); return }; ui.load(); if pop.contentViewController == nil { let h = NSHostingController(rootView: Panel(m: ui)); h.sizingOptions = []; pop.contentViewController = h; pop.contentSize = NSSize(width: 372, height: 660); pop.behavior = .transient; pop.appearance = NSAppearance(named: .aqua); }
     guard let b = item.button else { return }; NSApp.activate(ignoringOtherApps: true); pop.show(relativeTo: b.bounds, of: b, preferredEdge: .minY); pop.contentViewController?.view.window?.makeKey() }
 }

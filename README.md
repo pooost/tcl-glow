@@ -27,8 +27,18 @@ open "TCL Glow.app"
 Turn on HDR for the monitor in System Settings → Displays. Enhanced asks for Screen Recording permission. Nothing is saved or sent anywhere.
 
 - Click the icon for the panel, right-click for on / off, or press ⌃⌥⌘B.
-- Another monitor: change `27C3A` in `tcl()` in `main.swift` to part of its name.
+- Another monitor: change `27C3A` in `tcl()` in `main.swift` to part of its name. Phone match expects a MacBook with its lid open.
 - Test the colours: `"TCL Glow.app/Contents/MacOS/tclglow" --measure` (flashes test patches for about 40 seconds).
+
+## Screenshots
+
+⌃⌥⌘S copies the whole screen under the mouse, or an area, straight to the clipboard with no sound or animation. Add ⇧ for the other kind. The brightening is left out of the picture.
+
+## Phone match
+
+Uses an iPhone as a live camera (Continuity Camera) to match the monitor's whites and greys to the MacBook's display. Both screens are in the same picture and the MacBook shows a known grey ramp, so the phone's exposure, white balance and tone curve mostly cancel out. It corrects tint only, not strong colours, and it is not a replacement for a colorimeter.
+
+Tested on simulated camera pictures so far (`tclglow --simulate`), where it removed a known tint to within about 1%.
 
 ## Good to know
 
