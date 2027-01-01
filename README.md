@@ -10,13 +10,27 @@ A small macOS menu bar app that makes normal content brighter on an HDR monitor 
 
 | | Light | Enhanced |
 |---|---|---|
-| What | brightness only, at the monitor's full rate | everything, at the monitor's full rate |
+| What | brightness only | everything |
 | Colour | same gain on red, green and blue | same, with the default look |
 | HDR highlights, AI, blacks, colour | no | yes |
 
-Both capture the screen, run a Metal shader and show the result on top (measured 2–2.6 ms GPU per frame in Enhanced on an M1 Max at 4K). Without Screen Recording permission the app does nothing.
+## Recording on or off (Netflix)
 
-The colour numbers are measured on the signal the Mac sends, not on the light leaving the monitor.
+The app starts without recording anything, so macOS asks for nothing. You choose with the **SCREEN RECORDING** switch or ⌃⌥⌘N, and the panel groups everything by what it needs.
+
+| | Recording off | Recording on |
+|---|---|---|
+| Permission | none | Screen Recording |
+| Netflix, Apple TV and other protected video | not recorded or covered | can turn black |
+| Brightness, super bright, blacks, shadows, contrast, warmth, colour match | yes | yes |
+| HDR highlights, local AI, saturation, sharpness, before / after | no | yes |
+| Screenshots | asks the first time | yes |
+
+- **Off** raises the screen's own brightness curve (`curve.swift`). Nothing is filmed or drawn over the picture, and it adds no delay. HDR video can lose detail in its brightest parts, so lower the brightness for HDR films.
+- **On** captures the screen, runs a Metal shader and shows the result on top (2–2.6 ms GPU per frame in Enhanced on an M1 Max at 4K). There is no frame limit, but macOS decides how many frames it hands over: 83 to 108 per second on a 144 Hz 4K monitor in our tests, and far fewer when the Mac is busy. Check yours with `tclglow --fps`.
+- Only one of these tools should change the brightness at a time: quit f.lux, BetterDisplay, Lunar and similar apps.
+
+The colour numbers are measured on the signal the Mac sends, not on the light leaving the monitor. The recording-free curve can't be measured that way: macOS accepts it, but how it looks has to be judged by eye.
 
 ## AnyGlow Screen, for every monitor
 
@@ -45,7 +59,7 @@ Needs an Apple Silicon Mac, macOS 15 or later and Xcode. Only tested on macOS 27
 open "TCL Glow.app"
 ```
 
-Turn on HDR for the monitor in System Settings → Displays. Both modes need Screen Recording permission; reopen the app after allowing it, and allow it again after each rebuild unless you sign with your own certificate (see `build.sh`). Nothing is saved or sent anywhere.
+Turn on HDR for the monitor in System Settings → Displays. With recording on, the app needs Screen Recording permission; reopen it after allowing, and allow it again after each rebuild or update unless you sign with your own certificate (see `build.sh`). Nothing is saved or sent anywhere.
 
 - Click the icon for the panel, right-click for on / off, or press ⌃⌥⌘B.
 - Another monitor: change `27C3A` in `tcl()` in `main.swift` to part of its name. Phone match expects a MacBook with its lid open.
@@ -74,7 +88,7 @@ It lowers blue and green to reach the match, so white is about 7% dimmer or a li
 
 ## Good to know
 
-- Local AI is Apple's built-in Vision image classifier. It adjusts brightness, highlights and blacks, never colour.
+- Local AI is Apple's built-in Vision image classifier. It turns white pages down, opens the shadows in dark scenes and lets lights shine in films. The panel shows what it is changing, and **hold to see it without AI** compares. It never changes colour and pauses while super bright is on.
 - Black depth darkens near-blacks. The monitor controls its own dimming zones; no app can steer them from here.
 - **Super bright**: white goes to the most macOS allows on the monitor, and darker tones are lifted further, up to about 8 times. Hue stays the same, but above 35% pictures look paler and flatter.
-- Both modes add a frame or two of delay, and protected video may show black. Switch it off for games.
+- With recording on there is a frame or two of delay. Switch recording off for games and protected video.
