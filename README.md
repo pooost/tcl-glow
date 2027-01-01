@@ -25,7 +25,7 @@ Needs an Apple Silicon Mac, macOS 15 or later and Xcode. Only tested on macOS 27
 open "TCL Glow.app"
 ```
 
-Turn on HDR for the monitor in System Settings → Displays. Both modes need Screen Recording permission; reopen the app after allowing it, and allow it again after each rebuild. Nothing is saved or sent anywhere.
+Turn on HDR for the monitor in System Settings → Displays. Both modes need Screen Recording permission; reopen the app after allowing it, and allow it again after each rebuild unless you sign with your own certificate (see `build.sh`). Nothing is saved or sent anywhere.
 
 - Click the icon for the panel, right-click for on / off, or press ⌃⌥⌘B.
 - Another monitor: change `27C3A` in `tcl()` in `main.swift` to part of its name. Phone match expects a MacBook with its lid open.
@@ -37,9 +37,9 @@ Turn on HDR for the monitor in System Settings → Displays. Both modes need Scr
 
 ## Phone match
 
-Uses an iPhone as a live camera (Continuity Camera) to match the monitor's whites and greys to the MacBook's display. Both screens are in the same picture and the MacBook shows a known grey ramp, so the phone's exposure, white balance and tone curve mostly cancel out. It corrects tint only, not strong colours, and it is not a replacement for a colorimeter.
+Uses an iPhone as a live camera (Continuity Camera) to match the monitor's whites and greys to the MacBook's display. Both screens are in the same picture and the MacBook shows a known grey ramp, so the phone's exposure, white balance and tone curve mostly cancel out. Each screen first shows one giant code so the phone can find both from a distance, then grey patches. It corrects tint only, not strong colours, and it is not a replacement for a colorimeter.
 
-Tested on simulated camera pictures so far (`tclglow --simulate`), where it removed a known tint to within about 1%.
+Tested on simulated camera pictures so far (`tclglow --simulate`), where it brought known tints of 11 to 21% down to about 1 to 4%, with blur and camera noise added. Not yet confirmed with a real phone.
 
 ## Good to know
 
