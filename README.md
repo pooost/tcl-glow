@@ -8,10 +8,11 @@ A small macOS menu bar app that makes normal content brighter on an HDR monitor 
 
 | | Light | Enhanced |
 |---|---|---|
-| How | one HDR layer multiplies the screen | screen capture → Metal shader → overlay |
-| Colour | slightly more saturated (up to 8% on strong colours) | same gain on red, green and blue, within 0.3% |
-| Load (M1 Max, 4K) | about 1% CPU | about 13–17% CPU, 2–2.6 ms GPU per frame |
+| What | brightness only, 60 frames a second | everything, at the monitor's full rate |
+| Colour | same gain on red, green and blue | same, with the default look |
 | HDR highlights, AI, blacks, colour | no | yes |
+
+Both capture the screen, run a Metal shader and show the result on top (measured 2–2.6 ms GPU per frame in Enhanced on an M1 Max at 4K). Without Screen Recording permission, Light falls back to one multiplying layer, which can flash white when switching desktops.
 
 The colour numbers are measured on the signal the Mac sends, not on the light leaving the monitor.
 
