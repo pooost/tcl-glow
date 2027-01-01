@@ -12,7 +12,7 @@ import Vision
 let SHADER = """
 #include <metal_stdlib>
 using namespace metal;
-struct U { float gain, high, room, sharp, from, size, black, contrast, shadow, sat, warm, split, gr, gg, gb, er, eg, eb; };
+struct U { float gain, high, room, sharp, from, size, black, contrast, shadow, sat, warm, split, gr, gg, gb, er, eg, eb, boost; };
 struct V { float4 p [[position]]; float2 uv; };
 vertex V vs(uint i [[vertex_id]]) { float2 q = float2((i << 1) & 2, i & 2); V o; o.p = float4(q * 2 - 1, 0, 1); o.uv = float2(q.x, 1 - q.y); return o; }
 // the capture arrives PQ-coded, the only format that keeps values above normal white. 1.0 here = normal white (100 in PQ terms)
@@ -23,6 +23,8 @@ fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture
   float3 c = lin(t.sample(s, in.uv).rgb);
   if (in.uv.x < u.split) return float4(u.split - in.uv.x < .0006 ? float3(1, .25, .6) : min(c, u.room), 1);   // before / after: the left side is untouched
   float k = u.gain;
+  // super bright: dark and middle tones get the full boost, white lands exactly on the panel limit, and everything in between stays in order instead of clipping
+  if (u.boost > 0) { float m0 = max(c.r, max(c.g, c.b)); k = m0 > 1 ? u.room / m0 : u.gain / (1 + (u.gain / u.room - 1) * m0); }
   if (u.sharp > 0) {                                   // contrast-limited sharpening on brightness only: one factor for r, g and b
     float a = lum(lin(t.sample(s, in.uv, int2(0, -1)).rgb)), b = lum(lin(t.sample(s, in.uv, int2(0, 1)).rgb)), d = lum(lin(t.sample(s, in.uv, int2(-1, 0)).rgb)), e = lum(lin(t.sample(s, in.uv, int2(1, 0)).rgb)), y = lum(c);
     float lo = min(y, min(min(a, b), min(d, e))), hi = max(y, max(max(a, b), max(d, e)));
@@ -44,12 +46,14 @@ fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture
   if (u.warm != 0) { float3 w = u.warm > 0 ? float3(1, 1 - .10 * u.warm, 1 - .32 * u.warm) : float3(1 + .18 * u.warm, 1 + .06 * u.warm, 1); c *= w; }
   { float3 x = clamp(c, 1e-4, 1.0); c *= float3(u.gr, u.gg, u.gb) * pow(x, float3(u.er, u.eg, u.eb)); }        // phone match: evens out the monitor's own tint
   float top = max(c.r, max(c.g, c.b)), knee = u.room * .85;    // near the panel limit: ease down all channels together, never clip one colour
-  if (top > knee) { float o = knee + (u.room - knee) * (1 - exp(-(top - knee) / (u.room - knee))); c *= o / top; }
+  if (u.boost > 0) { if (top > u.room) c *= u.room / top; }
+  else if (top > knee) { float o = knee + (u.room - knee) * (1 - exp(-(top - knee) / (u.room - knee))); c *= o / top; }
   return float4(c, 1);
 }
 """
-struct U { var gain: Float, high: Float, room: Float, sharp: Float, from: Float = 0.55, size: Float = 1, black: Float = 0, contrast: Float = 0, shadow: Float = 0, sat: Float = 1, warm: Float = 0, split: Float = 0, gr: Float = 1, gg: Float = 1, gb: Float = 1, er: Float = 0, eg: Float = 0, eb: Float = 0 }
-struct Params: Codable, Equatable { var gain = 1.6, high = 0.7, from = 0.55, size = 1.0, peak = 1.0, black = 0.0, shadow = 0.0, contrast = 0.0, sharp = 0.0, sat = 1.0, warm = 0.0, ai = false, aiAmount = 0.7 }
+struct U { var gain: Float, high: Float, room: Float, sharp: Float, from: Float = 0.55, size: Float = 1, black: Float = 0, contrast: Float = 0, shadow: Float = 0, sat: Float = 1, warm: Float = 0, split: Float = 0, gr: Float = 1, gg: Float = 1, gb: Float = 1, er: Float = 0, eg: Float = 0, eb: Float = 0, boost: Float = 0 }
+struct Params: Codable, Equatable { var gain = 1.6, high = 0.7, from = 0.55, size = 1.0, peak = 1.0, black = 0.0, shadow = 0.0, contrast = 0.0, sharp = 0.0, sat = 1.0, warm = 0.0, ai = false, aiAmount = 0.7, boost: Double? = nil      // boost: nil = off, 0...1 = super bright
+  static let safe = 0.35 }
 let PRESETS: [(String, String, Params)] = [
   ("Accurate", "exact colour, just brighter", Params(high: 0)),
   ("HDR", "exact colour + glowing highlights", Params()),
@@ -90,8 +94,8 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
     if mode != .off { lock.lock(); let late = shown && CACurrentMediaTime() - beat > 2; lock.unlock(); if late { retry() } } }
   var gain: Double { get { p.gain } set { p.gain = newValue } }
   var high: Double { get { p.high } set { p.high = newValue } }
-  func push() { let on = p.ai && mode == .enhanced, k = p.aiAmount, top = max(1, room * p.peak), g = min(max(0.5, p.gain * (on ? 1 + (aiGain - 1) * k : 1)), mode == .light ? room : top)
-    lock.lock(); u = U(gain: Float(g), high: Float(min(1, p.high * (on ? 1 + (aiHigh - 1) * k : 1))), room: Float(top), sharp: Float(p.sharp), from: Float(p.from), size: Float(p.size), black: Float(min(1, p.black + (on ? aiBlack * k : 0))), contrast: Float(p.contrast), shadow: Float(p.shadow), sat: Float(p.sat), warm: Float(p.warm), split: Float(split)); if cal.on { u.gr = Float(cal.g[0]); u.gg = Float(cal.g[1]); u.gb = Float(cal.g[2]); u.er = Float(cal.e[0]); u.eg = Float(cal.e[1]); u.eb = Float(cal.e[2]) }; lock.unlock(); if mode == .light { u.high = 0; u.sharp = 0; u.black = 0; u.contrast = 0; u.shadow = 0; u.sat = 1; u.warm = 0; u.split = 0 }; if mode != .off { work.async { self.redraw() } } }
+  func push() { let sup = p.boost != nil && room > 1.05, on = p.ai && mode == .enhanced && !sup, k = p.aiAmount, top = sup ? room : max(1, room * p.peak), g = sup ? room * (1 + 2 * (p.boost ?? 0)) : min(max(0.5, p.gain * (on ? 1 + (aiGain - 1) * k : 1)), mode == .light ? room : top)
+    lock.lock(); u = U(gain: Float(g), high: Float(min(1, p.high * (on ? 1 + (aiHigh - 1) * k : 1))), room: Float(top), sharp: Float(p.sharp), from: Float(p.from), size: Float(p.size), black: Float(min(1, p.black + (on ? aiBlack * k : 0))), contrast: Float(p.contrast), shadow: Float(p.shadow), sat: Float(p.sat), warm: Float(p.warm), split: Float(split)); u.boost = sup ? 1 : 0; if cal.on { u.gr = Float(cal.g[0]); u.gg = Float(cal.g[1]); u.gb = Float(cal.g[2]); u.er = Float(cal.e[0]); u.eg = Float(cal.e[1]); u.eb = Float(cal.e[2]) }; lock.unlock(); if mode == .light { u.high = 0; u.sharp = 0; u.black = 0; u.contrast = 0; u.shadow = 0; u.sat = 1; u.warm = 0; u.split = 0 }; if mode != .off { work.async { self.redraw() } } }
   // ---- local AI: Apple's on-device image classifier (Vision) looks at a small copy of the screen every 1.5 s. It only moves brightness, highlights and black depth, never colour
   private var goal = (1.0, 1.0, 0.0), aiBusy = false, aiAt = 0.0, seen = 0
   private let brain = DispatchQueue(label: "glow.ai", qos: .utility), ci = CIContext(options: [.cacheIntermediates: false])
@@ -153,6 +157,7 @@ final class Pattern: NSView { override func draw(_ r: NSRect) { NSColor(white: 0
   glow.gain = 1.6; glow.set(.light); for t in 1...8 { await wait(1); let b = await read(); if b.count == 8 { print("light", t, "s grey50", b[1][0], "grey20", b[2][0], "white", b[0][0]) } }; do { let c = clock(), t0 = CACurrentMediaTime(); await wait(3); print(String(format: "light CPU %.2f%%", Double(clock() - c) / Double(CLOCKS_PER_SEC) / (CACurrentMediaTime() - t0) * 100)) }
   for (m, g, h) in [(Mode.light, 1.6, 0.0), (.enhanced, 1.0, 0.0), (.enhanced, 1.6, 0.0), (.enhanced, 2.2, 0.0), (.enhanced, 1.6, 0.7)] { glow.gain = g; glow.high = h; glow.set(m); await wait(2.2); let b = await read(); print("==", m.rawValue, "wanted x\(g) highlights \(h) | running \(glow.mode.rawValue) room \(glow.room) \(glow.note)"); guard b.count == 8 else { continue }
     for i in 0..<7 { let k = (0..<3).map { b[i][$0] / max(a[i][$0], 1e-4) }; print("  ", COLS[i].0, k.map { String(format: "x%.3f", $0) }.joined(separator: " "), String(format: "channel mismatch %.1f%%", (k.max()! / k.min()! - 1) * 100)) } }
+  for m in [Mode.light, .enhanced] { for b in [0, 0.2, Params.safe, 1.0] { glow.p = Params(boost: b); glow.set(m); await wait(2); let r = await read(); if r.count == 8 { print("super", m.rawValue, b, (0..<7).map { i in let k = (0..<3).map { r[i][$0] / max(a[i][$0], 1e-4) }; return COLS[i].0 + String(format: " x%.2f (%.1f%%)", k.max()!, (k.max()! / k.min()! - 1) * 100) }.joined(separator: " | ")) } } }; glow.p = Params(); glow.set(.enhanced); await wait(1)
   print("-- controls, enhanced x1.6"); var base = Params(high: 0); for (n, q) in [("plain", base), ("black 1", Params(high: 0, black: 1)), ("shadow 1", Params(high: 0, shadow: 1)), ("contrast .3", Params(high: 0, contrast: 0.3)), ("saturation 1.2", Params(high: 0, sat: 1.2)), ("warm .5", Params(high: 0, warm: 0.5)), ("sharp 1", Params(high: 0, sharp: 1)), ("peak .6 gain 2.2", Params(gain: 2.2, high: 0, peak: 0.6))] { glow.p = q; glow.push(); await wait(0.35); let b = await read(); if b.count == 8 { print("  ", n, [0, 1, 2, 5].map { i in COLS[i].0 + " " + b[i].map { String(format: "%.3f", $0) }.joined(separator: "/") }.joined(separator: " | ")) } }; base.high = 0.7; glow.p = base; glow.push()
   glow.high = 0.7; let f0 = glow.frames, g0 = glow.gpu, c0 = clock(), t0 = CACurrentMediaTime(); for i in 0..<180 { pw.contentView!.frame.origin.x = CGFloat(i % 20); pw.displayIfNeeded(); await wait(1.0 / 60) }; let n = glow.frames - f0, dt = CACurrentMediaTime() - t0; print(String(format: "moving: %.0f frames/s, GPU %.2f ms a frame, app CPU %.1f%%", Double(n) / dt, n > 0 ? (glow.gpu - g0) / Double(n) * 1000 : 0, Double(clock() - c0) / Double(CLOCKS_PER_SEC) / dt * 100)); glow.stop(); await wait(0.3); exit(0) }
 
@@ -205,7 +210,9 @@ struct Panel: View { @ObservedObject var m: Model
     HStack(spacing: 8) { Sunny(mode: m.mode).frame(width: 74, height: 74); VStack(alignment: .leading, spacing: 3) { Text("TCL GLOW").font(F(21, .black)); Text(m.note.isEmpty ? (m.mode == .off ? "zzz… sleeping" : m.mode == .light ? "awake! brightness only, exact colour" : String(format: "full power! room for %.1f×", m.room)) : m.note).font(F(10.5, .medium)).fixedSize(horizontal: false, vertical: true) }; Spacer(minLength: 0) }
     if m.note == Glow.ask { Button("open Screen Recording settings") { CGRequestScreenCaptureAccess(); NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) }.buttonStyle(Pill(on: true)) }
     HStack(spacing: 9) { modeB("off", .off); modeB("light", .light); modeB("enhanced", .enhanced) }
-    Card("BRIGHTNESS", open: true) { Row(t: "normal content", help: "", v: $m.p.gain, r: 0.5...2.6, d: 1.6, pct: false) }
+    Card("BRIGHTNESS", open: true) { if m.p.boost == nil { Row(t: "normal content", help: "", v: $m.p.gain, r: 0.5...2.6, d: 1.6, pct: false) }
+      Button(m.p.boost == nil ? "SUPER BRIGHT: off" : "SUPER BRIGHT: on") { m.p.boost = m.p.boost == nil ? 0.2 : nil }.buttonStyle(Pill(on: m.p.boost != nil)).accessibilityLabel("super bright").accessibilityValue(m.p.boost == nil ? "off" : "on")
+      if let b = m.p.boost { Row(t: b <= Params.safe ? "power (safe)" : "power (wild!)", help: "", v: Binding(get: { m.p.boost ?? 0 }, set: { m.p.boost = $0 }), r: 0...1, d: 0.2); Text(b <= Params.safe ? "white is at the monitor's limit, colours stay close" : "even brighter, but pictures look paler and flatter").font(F(10, .medium)).foregroundStyle(INK).fixedSize(horizontal: false, vertical: true) } }
     Card("PRESETS", Color(red: 1, green: 0.95, blue: 0.7), open: true) { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 9) { ForEach(PRESETS, id: \.0) { q in Button(q.0.lowercased()) { m.app?.apply(q.2) }.buttonStyle(Pill()).help(q.1) } }
       if !m.mine.isEmpty { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 9) { ForEach(m.mine.keys.sorted(), id: \.self) { k in Button("♥ " + k) { if let q = m.mine[k] { m.app?.apply(q) } }.buttonStyle(Pill(fill: PINK)).contextMenu { Button("Delete") { m.drop(k) } } } } }
       HStack(spacing: 8) { TextField("name", text: $name, prompt: Text("name my look").foregroundStyle(INK.opacity(0.5))).textFieldStyle(.plain).font(F(11.5)).foregroundStyle(INK).padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.white)).overlay(Capsule().strokeBorder(INK, lineWidth: 2)); Button("♥ save") { let n = name.trimmingCharacters(in: .whitespaces); if !n.isEmpty { m.keep(n); name = "" } }.buttonStyle(Pill(fill: PINK)).frame(width: 84) } }

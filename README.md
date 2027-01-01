@@ -45,4 +45,5 @@ Tested on simulated camera pictures so far (`tclglow --simulate`), where it remo
 
 - Local AI is Apple's built-in Vision image classifier. It adjusts brightness, highlights and blacks, never colour.
 - Black depth darkens near-blacks. The monitor controls its own dimming zones; no app can steer them from here.
+- **Super bright**: white goes to the most macOS allows on the monitor, and darker tones are lifted further, up to about 8 times. Hue stays the same, but above 35% pictures look paler and flatter.
 - Both modes add a frame or two of delay, and protected video may show black. Switch it off for games.
