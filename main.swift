@@ -1,5 +1,5 @@
 // TCL Glow: brighter normal content + HDR highlights for the TCL 27C3A Pro, on Apple Silicon.
-// Capture -> Metal shader -> overlay. One gain for all three channels, so hue and saturation are kept. Light = brightness only at 60 fps, Enhanced = everything.
+// Capture -> Metal shader -> overlay. One gain for all three channels, so hue and saturation are kept. Light = brightness only, Enhanced = everything.
 // (A multiplying layer would be cheaper, but macOS shows it as solid white while switching desktops. Don't bring it back.)
 import AppKit
 import Carbon.HIToolbox
@@ -65,14 +65,20 @@ func did(_ s: NSScreen) -> CGDirectDisplayID { s.deviceDescription[NSDeviceDescr
 func overlay(_ r: NSRect, _ level: Int) -> NSWindow {
   let w = NSWindow(contentRect: r, styleMask: .borderless, backing: .buffered, defer: false); w.level = NSWindow.Level(rawValue: level); w.ignoresMouseEvents = true; w.isReleasedWhenClosed = false; w.hasShadow = false; w.isOpaque = false; w.backgroundColor = .clear
   w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]; w.animationBehavior = .none; w.setFrame(r, display: false); return w }
-func metalLayer(_ w: NSWindow, _ px: CGSize) -> CAMetalLayer {
-  let l = CAMetalLayer(); l.device = dev; l.pixelFormat = .rgba16Float; l.colorspace = P3L; l.wantsExtendedDynamicRangeContent = true; l.drawableSize = px; l.contentsGravity = .resize
+func picture(_ w: NSWindow) -> CALayer {
+  let l = CALayer(); l.contentsGravity = .resize; l.isOpaque = true; if #available(macOS 26, *) { l.preferredDynamicRange = .high; l.contentsHeadroom = 16 } else { l.wantsExtendedDynamicRangeContent = true }
   let v = NSView(frame: NSRect(origin: .zero, size: w.frame.size)); v.wantsLayer = true; l.frame = v.bounds; v.layer!.addSublayer(l); w.contentView = v; return l }
 
+// The overlay must not belong to any desktop: macOS slides desktop windows along and stops taking new pictures from them for about a second, so the old page got stuck on screen.
+// A private space above the desktops stays put. These calls are not public, so they are looked up by name; if one is missing the overlay is an ordinary window again
+enum Pin { typealias A = @convention(c) () -> Int32; typealias B = @convention(c) (Int32, Int32, CFDictionary?) -> UInt64; typealias C = @convention(c) (Int32, UInt64, Int32) -> Void; typealias D = @convention(c) (Int32, CFArray) -> Void; typealias E = @convention(c) (Int32, UInt64, CFArray, Int32) -> Int32
+  private static let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY); private static func f<T>(_ n: String, _ t: T.Type) -> T? { dlsym(lib, n).map { unsafeBitCast($0, to: t) } }
+  private static let home: (Int32, UInt64, E)? = { guard let a = f("SLSMainConnectionID", A.self), let b = f("SLSSpaceCreate", B.self), let c = f("SLSSpaceSetAbsoluteLevel", C.self), let d = f("SLSShowSpaces", D.self), let e = f("SLSSpaceAddWindowsAndRemoveFromSpaces", E.self) else { return nil }; let me = a(), s = b(me, 1, nil); guard s != 0 else { return nil }; c(me, s, 100); d(me, [s] as CFArray); return (me, s, e) }()
+  static func window(_ w: NSWindow) { if let h = home { _ = h.2(h.0, h.1, [w.windowNumber] as CFArray, 7) } } }
 enum Mode: String { case off, light, enhanced }
 final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
   var mode = Mode.off, p = Params(), cal = Cal(), split = 0.0, aiSays = "", aiGain = 1.0, aiHigh = 1.0, aiBlack = 0.0, room = 1.0, note = "", changed: () -> Void = {}
-  static let ask = "allow Screen Recording, then reopen me"; private var win: NSWindow?, layer: CAMetalLayer?, stream: SCStream?, pipe: MTLRenderPipelineState?, cache: CVMetalTextureCache?, mips: MTLTexture?, gen = 0
+  static let ask = "allow Screen Recording, then reopen me"; private var win: NSWindow?, layer: CALayer?, size = CGSize.zero, pool = [(MTLTexture, IOSurface)](), again = false, stream: SCStream?, pipe: MTLRenderPipelineState?, cache: CVMetalTextureCache?, mips: MTLTexture?, gen = 0
   private let work = DispatchQueue(label: "glow.render", qos: .userInteractive), lock = NSLock(); private var u = U(gain: 1, high: 0, room: 1, sharp: 0), beat = CACurrentMediaTime(), shown = false
   private(set) var frames = 0, gpu = 0.0
   var id: CGWindowID { CGWindowID(win?.windowNumber ?? 0) }
@@ -103,15 +109,15 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
   // if the capture ever stops: start it again, up to 3 times a minute, then switch off. Off is always the original picture
   private var tries = [Double]()
   private func retry() { let now = CACurrentMediaTime(), m = mode; tries = tries.filter { now - $0 < 60 } + [now]; if tries.count > 3 { set(.off); note = "capture keeps stopping, switched off"; changed() } else { set(m) } }
-  func stop() { gen += 1; mode = .off; win?.orderOut(nil); let s = stream; stream = nil; if let s { Task { try? await s.stopCapture() } }; win?.orderOut(nil); win = nil; lock.lock(); shown = false; lock.unlock(); work.async { self.layer = nil; self.mips = nil; self.last = nil } }
+  func stop() { gen += 1; mode = .off; win?.orderOut(nil); let s = stream; stream = nil; if let s { Task { try? await s.stopCapture() } }; win?.orderOut(nil); win = nil; lock.lock(); shown = false; lock.unlock(); work.async { self.layer = nil; self.pool = []; self.mips = nil; self.last = nil } }
   func set(_ m: Mode) { stop(); work.sync {}; guard m != .off else { changed(); return }; guard CGPreflightScreenCaptureAccess() else { note = Glow.ask; changed(); return }; guard let s = tcl() else { note = "TCL not connected"; changed(); return }; mode = m; room = max(1, Double(s.maximumPotentialExtendedDynamicRangeColorComponentValue) > 1 ? max(1.0, Double(s.maximumExtendedDynamicRangeColorComponentValue)) : 1)
     if s.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1 { note = "turn on HDR for the TCL in System Settings, Displays"; mode = .off; changed(); return }
     let w = overlay(s.frame, NSWindow.Level.screenSaver.rawValue); win = w; let px = CGSize(width: s.frame.width * s.backingScaleFactor, height: s.frame.height * s.backingScaleFactor)
-    do { let l = metalLayer(w, px); l.isOpaque = true; l.maximumDrawableCount = 2; l.framebufferOnly = true; layer = l; w.alphaValue = 0; w.orderFrontRegardless(); push(); let g = gen; Task { @MainActor in await self.capture(s, px, w, g) } }
+    do { layer = picture(w); size = px; w.alphaValue = 0; w.orderFrontRegardless(); Pin.window(w); push(); let g = gen; Task { @MainActor in await self.capture(s, px, w, g) } }
     changed() }
   @MainActor private func capture(_ s: NSScreen, _ px: CGSize, _ w: NSWindow, _ g: Int) async {
     do { let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false); guard g == gen else { return }; guard let d = c.displays.first(where: { $0.displayID == did(s) }), let me = c.windows.first(where: { $0.windowID == CGWindowID(w.windowNumber) }) else { throw NSError(domain: "glow", code: 1) }   // without our own window in the exclude list it would film itself
-      let f = SCStreamConfiguration(); f.captureDynamicRange = .hdrLocalDisplay; f.pixelFormat = kCVPixelFormatType_64RGBAHalf; f.colorSpaceName = CGColorSpace.displayP3_PQ; f.width = Int(px.width); f.height = Int(px.height); f.showsCursor = false; f.queueDepth = 4; f.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(mode == .light ? 60 : max(60, s.maximumFramesPerSecond)))
+      let f = SCStreamConfiguration(); f.captureDynamicRange = .hdrLocalDisplay; f.pixelFormat = kCVPixelFormatType_64RGBAHalf; f.colorSpaceName = CGColorSpace.displayP3_PQ; f.width = Int(px.width); f.height = Int(px.height); f.showsCursor = false; f.queueDepth = 4; f.minimumFrameInterval = CMTime(value: 1, timescale: 1000)      // every frame the monitor can show; nothing arrives while the screen is still
       let st = SCStream(filter: SCContentFilter(display: d, excludingWindows: [me]), configuration: f, delegate: self); try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: work); try await st.startCapture(); if g != gen { try? await st.stopCapture(); return }; stream = st; lock.lock(); beat = CACurrentMediaTime(); lock.unlock(); note = ""; changed()
     } catch { guard g == gen else { return }; if CGPreflightScreenCaptureAccess() { retry() } else { note = Glow.ask; set(.off) } } }
   func stream(_ s: SCStream, didStopWithError e: Error) { DispatchQueue.main.async { if self.mode != .off { self.retry() } } }
@@ -119,14 +125,18 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
   func stream(_ s: SCStream, didOutputSampleBuffer b: CMSampleBuffer, of t: SCStreamOutputType) {
     lock.lock(); beat = CACurrentMediaTime(); lock.unlock()
     guard let a = (CMSampleBufferGetSampleAttachmentsArray(b, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first, let r = a[.status] as? Int, r == SCFrameStatus.complete.rawValue, let p = CMSampleBufferGetImageBuffer(b) else { return }; last = p; redraw() }
+  private func surface() -> (MTLTexture, IOSurface)? { let W = Int(size.width), H = Int(size.height); guard W > 0, H > 0 else { return nil }
+    if pool.isEmpty { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: W, height: H, mipmapped: false); d.usage = .renderTarget; d.storageMode = .shared
+      for _ in 0..<4 { guard let o = IOSurface(properties: [.width: W, .height: H, .bytesPerElement: 8, .pixelFormat: kCVPixelFormatType_64RGBAHalf]) else { return nil }; let r = unsafeBitCast(o, to: IOSurfaceRef.self); if let c = P3L.copyPropertyList() { IOSurfaceSetValue(r, kIOSurfaceColorSpace, c) }; guard let t = dev.makeTexture(descriptor: d, iosurface: r, plane: 0) else { return nil }; pool.append((t, o)) } }
+    guard let i = pool.firstIndex(where: { !$0.1.isInUse }) else { return nil }; let r = pool.remove(at: i); pool.append(r); return r }
   private func redraw() {
     guard let p = last, let l = layer, let cache, let pipe else { return }; let W = CVPixelBufferGetWidth(p), H = CVPixelBufferGetHeight(p); var ct: CVMetalTexture?; CVMetalTextureCacheCreateTextureFromImage(nil, cache, p, nil, .rgba16Float, W, H, 0, &ct); guard let ct, let t = CVMetalTextureGetTexture(ct), let b = queue.makeCommandBuffer() else { return }
     lock.lock(); var v = u; lock.unlock()
     if v.high > 0 { if mips == nil || mips!.width != W / 4 { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: W / 4, height: H / 4, mipmapped: true); d.usage = [.shaderRead, .renderTarget]; d.storageMode = .private; mips = dev.makeTexture(descriptor: d) }
       shrink(t, mips!, b) }
-    guard let d = l.nextDrawable() else { return }; let rp = MTLRenderPassDescriptor(); rp.colorAttachments[0].texture = d.texture; rp.colorAttachments[0].loadAction = .dontCare; rp.colorAttachments[0].storeAction = .store
+    guard let out = surface() else { if !again { again = true; work.asyncAfter(deadline: .now() + 0.003) { self.again = false; self.redraw() } }; return }; let rp = MTLRenderPassDescriptor(); rp.colorAttachments[0].texture = out.0; rp.colorAttachments[0].loadAction = .dontCare; rp.colorAttachments[0].storeAction = .store
     guard let e = b.makeRenderCommandEncoder(descriptor: rp) else { return }; e.setRenderPipelineState(pipe); e.setFragmentTexture(t, index: 0); e.setFragmentTexture(mips ?? t, index: 1); e.setFragmentBytes(&v, length: MemoryLayout<U>.stride, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
-    b.addCompletedHandler { [weak self] c in _ = ct; _ = p; guard let self else { return }; self.lock.lock(); self.frames += 1; self.gpu += c.gpuEndTime - c.gpuStartTime; self.lock.unlock() }; b.present(d); b.commit()
+    b.addCompletedHandler { [weak self] c in _ = ct; _ = p; guard let self else { return }; self.lock.lock(); self.frames += 1; self.gpu += c.gpuEndTime - c.gpuStartTime; self.lock.unlock() }; b.commit(); b.waitUntilCompleted(); CATransaction.begin(); CATransaction.setDisableActions(true); l.contents = out.1; CATransaction.commit(); CATransaction.flush()
     lock.lock(); let first = !shown; shown = true; lock.unlock(); if first { DispatchQueue.main.async { if self.mode != .off { self.win?.alphaValue = 1 } } } }
   private lazy var copyPipe: MTLRenderPipelineState = { let src = "#include <metal_stdlib>\nusing namespace metal; struct V { float4 p [[position]]; float2 uv; }; vertex V v(uint i [[vertex_id]]) { float2 q = float2((i << 1) & 2, i & 2); V o; o.p = float4(q * 2 - 1, 0, 1); o.uv = float2(q.x, 1 - q.y); return o; } fragment float4 f(V i [[stage_in]], texture2d<float> t [[texture(0)]]) { constexpr sampler s(filter::linear); float3 p = pow(clamp(t.sample(s, i.uv).rgb, 0.0, 1.0), 1 / 78.84375); return float4(min(pow(max(p - .8359375, 0.0) / (18.8515625 - 18.6875 * p), 1 / .1593017578125) * 100, 1.0), 1); }"; let l = try! dev.makeLibrary(source: src, options: nil), d = MTLRenderPipelineDescriptor(); d.vertexFunction = l.makeFunction(name: "v"); d.fragmentFunction = l.makeFunction(name: "f"); d.colorAttachments[0].pixelFormat = .rgba16Float; return try! dev.makeRenderPipelineState(descriptor: d) }()
   private func shrink(_ t: MTLTexture, _ o: MTLTexture, _ b: MTLCommandBuffer) { let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = o; p.colorAttachments[0].loadAction = .dontCare; p.colorAttachments[0].storeAction = .store; if let e = b.makeRenderCommandEncoder(descriptor: p) { e.setRenderPipelineState(copyPipe); e.setFragmentTexture(t, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding() }; if let e = b.makeBlitCommandEncoder() { e.generateMipmaps(for: o); e.endEncoding() } }
@@ -212,9 +222,9 @@ struct Panel: View { @ObservedObject var m: Model
     HStack { Text("on/off ⌃⌥⌘B").font(F(10.5)); Spacer(); Button("quit") { NSApp.terminate(nil) }.buttonStyle(Pill()).frame(width: 64) }
   }.foregroundStyle(INK).padding(15) }.background(PINK).environment(\.colorScheme, .light) } }
 
-final class App: NSObject, NSApplicationDelegate {
+final class App: NSObject, NSApplicationDelegate { var locked: Mode?; 
   let glow = Glow(), D = UserDefaults.standard; var item: NSStatusItem!, hot: EventHotKeyRef?, resume = Mode.off
-  func applicationDidFinishLaunching(_ n: Notification) {
+  func applicationDidFinishLaunching(_ n: Notification) { if !CGPreflightScreenCaptureAccess(), CommandLine.arguments.count < 2 { CGRequestScreenCaptureAccess() }; for (n, on) in [("com.apple.screenIsLocked", false), ("com.apple.screenIsUnlocked", true)] { DistributedNotificationCenter.default().addObserver(forName: Notification.Name(n), object: nil, queue: .main) { [weak self] _ in guard let self else { return }; if !on { self.locked = self.glow.mode; self.glow.set(.off) } else if let m = self.locked, m != .off { self.locked = nil; self.glow.set(m) } } }; 
     if CommandLine.arguments.contains("--simulate") { simulate(); print("cameras:", Eye.phones().map { $0.localizedName }); exit(0) }
     if let i = CommandLine.arguments.firstIndex(of: "--look") { for f in CommandLine.arguments[(i + 1)...] { if let im = NSImage(contentsOfFile: f)?.cgImage(forProposedRect: nil, context: nil, hints: nil) { let t = CACurrentMediaTime(), r = Glow.look(im); print((f as NSString).lastPathComponent, "->", r.kind, r.words, String(format: "%.0f ms", (CACurrentMediaTime() - t) * 1000)) } }; exit(0) }
     if CommandLine.arguments.contains("--measure") { Task { @MainActor in await measure(glow) }; return }

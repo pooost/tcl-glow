@@ -8,7 +8,7 @@ A small macOS menu bar app that makes normal content brighter on an HDR monitor 
 
 | | Light | Enhanced |
 |---|---|---|
-| What | brightness only, 60 frames a second | everything, at the monitor's full rate |
+| What | brightness only, at the monitor's full rate | everything, at the monitor's full rate |
 | Colour | same gain on red, green and blue | same, with the default look |
 | HDR highlights, AI, blacks, colour | no | yes |
 
@@ -45,4 +45,4 @@ Tested on simulated camera pictures so far (`tclglow --simulate`), where it remo
 
 - Local AI is Apple's built-in Vision image classifier. It adjusts brightness, highlights and blacks, never colour.
 - Black depth darkens near-blacks. The monitor controls its own dimming zones; no app can steer them from here.
-- Enhanced adds a little delay, and protected video may show black. Use Light for games.
+- Both modes add a frame or two of delay, and protected video may show black. Switch it off for games.
