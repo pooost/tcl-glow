@@ -1,5 +1,5 @@
 // Brightness without screen recording: nothing is filmed and nothing covers the picture, so protected video (Netflix, Apple TV) keeps working and no permission is needed.
-// The screen's own transfer curve is raised instead, one curve each for red, green and blue. A tiny HDR dot makes macOS open up the extra brightness first.
+// The screen's own transfer curve is raised instead, one curve each for red, green and blue. One black pixel, marked as HDR, makes macOS open up the extra brightness first.
 // A curve only knows one pixel's own value, so highlights that look at their surroundings, sharpness, saturation and the AI still need recording.
 import AppKit
 
@@ -10,7 +10,7 @@ final class Curve {
   static func read(_ d: CGDirectDisplayID) -> [[CGGammaValue]] { let c = UInt32(256); var r = [CGGammaValue](repeating: 0, count: Int(c)), g = r, b = r, n = UInt32(0); guard CGGetDisplayTransferByTable(d, c, &r, &g, &b, &n) == .success, n > 1 else { return [] }; return [r, g, b].map { Array($0.prefix(Int(n))) } }
   func start(_ s: NSScreen) -> Bool { stop(); let d = did(s), t = Curve.read(d); guard t.count == 3 else { return false }; base = t; id = d
     if head(s).max > 1 { let w = overlay(NSRect(x: s.frame.minX, y: s.frame.minY, width: 1, height: 1), NSWindow.Level.screenSaver.rawValue), l = picture(w)
-      if let o = IOSurface(properties: [.width: 2, .height: 2, .bytesPerElement: 8, .pixelFormat: kCVPixelFormatType_64RGBAHalf]) { o.lock(options: [], seed: nil); for y in 0..<2 { let p = o.baseAddress.advanced(by: y * o.bytesPerRow).assumingMemoryBound(to: Float16.self); for x in 0..<2 { for c in 0..<3 { p[x * 4 + c] = Float16(min(head(s).max, 8)) }; p[x * 4 + 3] = 1 } }; o.unlock(options: [], seed: nil); if let c = P3L.copyPropertyList() { IOSurfaceSetValue(unsafeBitCast(o, to: IOSurfaceRef.self), kIOSurfaceColorSpace, c) }; l.contents = o }
+      if let o = IOSurface(properties: [.width: 2, .height: 2, .bytesPerElement: 8, .pixelFormat: kCVPixelFormatType_64RGBAHalf]) { o.lock(options: [], seed: nil); for y in 0..<2 { let p = o.baseAddress.advanced(by: y * o.bytesPerRow).assumingMemoryBound(to: Float16.self); for x in 0..<2 { for c in 0..<3 { p[x * 4 + c] = 0 }; p[x * 4 + 3] = 1 } }; o.unlock(options: [], seed: nil); if let c = P3L.copyPropertyList() { IOSurfaceSetValue(unsafeBitCast(o, to: IOSurfaceRef.self), kIOSurfaceColorSpace, c) }; l.contents = o }
       w.orderFrontRegardless(); Pin.window(w); dot = w }
     return true }
   func stop() { dot?.orderOut(nil); dot = nil; if id != 0, base.count == 3 { put(base) }; id = 0; base = []; mine = [] }
