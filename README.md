@@ -12,7 +12,7 @@ A small macOS menu bar app that makes normal content brighter on an HDR monitor 
 | Colour | same gain on red, green and blue | same, with the default look |
 | HDR highlights, AI, blacks, colour | no | yes |
 
-Both capture the screen, run a Metal shader and show the result on top (measured 2–2.6 ms GPU per frame in Enhanced on an M1 Max at 4K). Without Screen Recording permission, Light falls back to one multiplying layer, which can flash white when switching desktops.
+Both capture the screen, run a Metal shader and show the result on top (measured 2–2.6 ms GPU per frame in Enhanced on an M1 Max at 4K). Without Screen Recording permission the app does nothing.
 
 The colour numbers are measured on the signal the Mac sends, not on the light leaving the monitor.
 
@@ -25,7 +25,7 @@ Needs an Apple Silicon Mac, macOS 15 or later and Xcode. Only tested on macOS 27
 open "TCL Glow.app"
 ```
 
-Turn on HDR for the monitor in System Settings → Displays. Enhanced asks for Screen Recording permission. Nothing is saved or sent anywhere.
+Turn on HDR for the monitor in System Settings → Displays. Both modes need Screen Recording permission; reopen the app after allowing it, and allow it again after each rebuild. Nothing is saved or sent anywhere.
 
 - Click the icon for the panel, right-click for on / off, or press ⌃⌥⌘B.
 - Another monitor: change `27C3A` in `tcl()` in `main.swift` to part of its name. Phone match expects a MacBook with its lid open.

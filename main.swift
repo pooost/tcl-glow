@@ -1,6 +1,6 @@
 // TCL Glow: brighter normal content + HDR highlights for the TCL 27C3A Pro, on Apple Silicon.
-// Light    = one EDR layer that multiplies what is under it. Nearly free, slight saturation rise.
-// Enhanced = capture -> Metal shader -> overlay. One gain for all three channels, so hue and saturation are kept.
+// Capture -> Metal shader -> overlay. One gain for all three channels, so hue and saturation are kept. Light = brightness only at 60 fps, Enhanced = everything.
+// (A multiplying layer would be cheaper, but macOS shows it as solid white while switching desktops. Don't bring it back.)
 import AppKit
 import Carbon.HIToolbox
 import Metal
@@ -72,7 +72,7 @@ func metalLayer(_ w: NSWindow, _ px: CGSize) -> CAMetalLayer {
 enum Mode: String { case off, light, enhanced }
 final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
   var mode = Mode.off, p = Params(), cal = Cal(), split = 0.0, aiSays = "", aiGain = 1.0, aiHigh = 1.0, aiBlack = 0.0, room = 1.0, note = "", changed: () -> Void = {}
-  private(set) var layered = false; private var win: NSWindow?, layer: CAMetalLayer?, stream: SCStream?, pipe: MTLRenderPipelineState?, cache: CVMetalTextureCache?, mips: MTLTexture?, gen = 0
+  static let ask = "allow Screen Recording, then reopen me"; private var win: NSWindow?, layer: CAMetalLayer?, stream: SCStream?, pipe: MTLRenderPipelineState?, cache: CVMetalTextureCache?, mips: MTLTexture?, gen = 0
   private let work = DispatchQueue(label: "glow.render", qos: .userInteractive), lock = NSLock(); private var u = U(gain: 1, high: 0, room: 1, sharp: 0), beat = CACurrentMediaTime(), shown = false
   private(set) var frames = 0, gpu = 0.0
   var id: CGWindowID { CGWindowID(win?.windowNumber ?? 0) }
@@ -81,11 +81,11 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }; Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.think() } }
   // the room is what macOS allows right now; it falls when the brightness setting is raised, so it is re-read every second
   private func tick() { guard mode != .off else { return }; guard let s = tcl() else { stop(); note = "TCL not connected"; changed(); return }; let r = Double(s.maximumExtendedDynamicRangeColorComponentValue); if abs(r - room) > 0.02 { room = max(1, r); push() }
-    if mode != .off && !layered { lock.lock(); let late = shown && CACurrentMediaTime() - beat > 2; lock.unlock(); if late { retry() } } }
+    if mode != .off { lock.lock(); let late = shown && CACurrentMediaTime() - beat > 2; lock.unlock(); if late { retry() } } }
   var gain: Double { get { p.gain } set { p.gain = newValue } }
   var high: Double { get { p.high } set { p.high = newValue } }
   func push() { let on = p.ai && mode == .enhanced, k = p.aiAmount, top = max(1, room * p.peak), g = min(max(0.5, p.gain * (on ? 1 + (aiGain - 1) * k : 1)), mode == .light ? room : top)
-    lock.lock(); u = U(gain: Float(g), high: Float(min(1, p.high * (on ? 1 + (aiHigh - 1) * k : 1))), room: Float(top), sharp: Float(p.sharp), from: Float(p.from), size: Float(p.size), black: Float(min(1, p.black + (on ? aiBlack * k : 0))), contrast: Float(p.contrast), shadow: Float(p.shadow), sat: Float(p.sat), warm: Float(p.warm), split: Float(split)); if cal.on { u.gr = Float(cal.g[0]); u.gg = Float(cal.g[1]); u.gb = Float(cal.g[2]); u.er = Float(cal.e[0]); u.eg = Float(cal.e[1]); u.eb = Float(cal.e[2]) }; lock.unlock(); if mode == .light { u.high = 0; u.sharp = 0; u.black = 0; u.contrast = 0; u.shadow = 0; u.sat = 1; u.warm = 0; u.split = 0 }; if layered { work.async { self.flat(g) } } else if mode != .off { work.async { self.redraw() } } }
+    lock.lock(); u = U(gain: Float(g), high: Float(min(1, p.high * (on ? 1 + (aiHigh - 1) * k : 1))), room: Float(top), sharp: Float(p.sharp), from: Float(p.from), size: Float(p.size), black: Float(min(1, p.black + (on ? aiBlack * k : 0))), contrast: Float(p.contrast), shadow: Float(p.shadow), sat: Float(p.sat), warm: Float(p.warm), split: Float(split)); if cal.on { u.gr = Float(cal.g[0]); u.gg = Float(cal.g[1]); u.gb = Float(cal.g[2]); u.er = Float(cal.e[0]); u.eg = Float(cal.e[1]); u.eb = Float(cal.e[2]) }; lock.unlock(); if mode == .light { u.high = 0; u.sharp = 0; u.black = 0; u.contrast = 0; u.shadow = 0; u.sat = 1; u.warm = 0; u.split = 0 }; if mode != .off { work.async { self.redraw() } } }
   // ---- local AI: Apple's on-device image classifier (Vision) looks at a small copy of the screen every 1.5 s. It only moves brightness, highlights and black depth, never colour
   private var goal = (1.0, 1.0, 0.0), aiBusy = false, aiAt = 0.0, seen = 0
   private let brain = DispatchQueue(label: "glow.ai", qos: .utility), ci = CIContext(options: [.cacheIntermediates: false])
@@ -103,24 +103,18 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
   // if the capture ever stops: start it again, up to 3 times a minute, then switch off. Off is always the original picture
   private var tries = [Double]()
   private func retry() { let now = CACurrentMediaTime(), m = mode; tries = tries.filter { now - $0 < 60 } + [now]; if tries.count > 3 { set(.off); note = "capture keeps stopping, switched off"; changed() } else { set(m) } }
-  func stop() { gen += 1; mode = .off; win?.orderOut(nil); keepAlive(false); let s = stream; stream = nil; if let s { Task { try? await s.stopCapture() } }; win?.orderOut(nil); win = nil; lock.lock(); shown = false; lock.unlock(); work.async { self.layer = nil; self.mips = nil; self.last = nil } }
-  func set(_ m: Mode) { stop(); work.sync {}; guard m != .off else { changed(); return }; guard let s = tcl() else { note = "TCL not connected"; changed(); return }; mode = m; room = max(1, Double(s.maximumPotentialExtendedDynamicRangeColorComponentValue) > 1 ? max(1.0, Double(s.maximumExtendedDynamicRangeColorComponentValue)) : 1)
+  func stop() { gen += 1; mode = .off; win?.orderOut(nil); let s = stream; stream = nil; if let s { Task { try? await s.stopCapture() } }; win?.orderOut(nil); win = nil; lock.lock(); shown = false; lock.unlock(); work.async { self.layer = nil; self.mips = nil; self.last = nil } }
+  func set(_ m: Mode) { stop(); work.sync {}; guard m != .off else { changed(); return }; guard CGPreflightScreenCaptureAccess() else { note = Glow.ask; changed(); return }; guard let s = tcl() else { note = "TCL not connected"; changed(); return }; mode = m; room = max(1, Double(s.maximumPotentialExtendedDynamicRangeColorComponentValue) > 1 ? max(1.0, Double(s.maximumExtendedDynamicRangeColorComponentValue)) : 1)
     if s.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1 { note = "turn on HDR for the TCL in System Settings, Displays"; mode = .off; changed(); return }
     let w = overlay(s.frame, NSWindow.Level.screenSaver.rawValue); win = w; let px = CGSize(width: s.frame.width * s.backingScaleFactor, height: s.frame.height * s.backingScaleFactor)
-    layered = m == .light && !CGPreflightScreenCaptureAccess()
-    if layered { note = "allow Screen Recording: without it, desktop swipes can flash"; let l = metalLayer(w, CGSize(width: 8, height: 8)); l.isOpaque = false; l.compositingFilter = "multiplyBlendMode"; w.contentView!.layer!.compositingFilter = "multiplyBlendMode"; layer = l; push(); keepAlive(true); w.orderFrontRegardless() }
-    else { let l = metalLayer(w, px); l.isOpaque = true; l.maximumDrawableCount = 2; l.framebufferOnly = true; layer = l; w.alphaValue = 0; w.orderFrontRegardless(); push(); let g = gen; Task { @MainActor in await self.capture(s, px, w, g) } }
+    do { let l = metalLayer(w, px); l.isOpaque = true; l.maximumDrawableCount = 2; l.framebufferOnly = true; layer = l; w.alphaValue = 0; w.orderFrontRegardless(); push(); let g = gen; Task { @MainActor in await self.capture(s, px, w, g) } }
     changed() }
-  // macOS stops blending a layer that has not changed for about a second (it would turn solid white), so Light repaints its 8x8 pixels 12 times a second on its own queue, with App Nap off
-  private var beatTimer: DispatchSourceTimer?, awake: NSObjectProtocol?
-  private func keepAlive(_ on: Bool) { beatTimer?.cancel(); beatTimer = nil; if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }; guard on else { return }; awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "brightness layer"); let t = DispatchSource.makeTimerSource(flags: .strict, queue: work); t.schedule(deadline: .now(), repeating: 1.0 / 12, leeway: .milliseconds(5)); t.setEventHandler { [weak self] in guard let self else { return }; self.lock.lock(); let g = Double(self.u.gain); self.lock.unlock(); self.flat(g) }; t.resume(); beatTimer = t }
-  private func flat(_ g: Double) { guard let l = layer, let d = l.nextDrawable(), let b = queue.makeCommandBuffer() else { return }; let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = d.texture; p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].clearColor = MTLClearColor(red: g, green: g, blue: g, alpha: 1); p.colorAttachments[0].storeAction = .store; b.makeRenderCommandEncoder(descriptor: p)?.endEncoding(); b.present(d); b.commit() }
   @MainActor private func capture(_ s: NSScreen, _ px: CGSize, _ w: NSWindow, _ g: Int) async {
     do { let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false); guard g == gen else { return }; guard let d = c.displays.first(where: { $0.displayID == did(s) }), let me = c.windows.first(where: { $0.windowID == CGWindowID(w.windowNumber) }) else { throw NSError(domain: "glow", code: 1) }   // without our own window in the exclude list it would film itself
       let f = SCStreamConfiguration(); f.captureDynamicRange = .hdrLocalDisplay; f.pixelFormat = kCVPixelFormatType_64RGBAHalf; f.colorSpaceName = CGColorSpace.displayP3_PQ; f.width = Int(px.width); f.height = Int(px.height); f.showsCursor = false; f.queueDepth = 4; f.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(mode == .light ? 60 : max(60, s.maximumFramesPerSecond)))
       let st = SCStream(filter: SCContentFilter(display: d, excludingWindows: [me]), configuration: f, delegate: self); try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: work); try await st.startCapture(); if g != gen { try? await st.stopCapture(); return }; stream = st; lock.lock(); beat = CACurrentMediaTime(); lock.unlock(); note = ""; changed()
-    } catch { guard g == gen else { return }; if CGPreflightScreenCaptureAccess() { retry() } else { note = "needs Screen Recording permission"; set(.light) } } }
-  func stream(_ s: SCStream, didStopWithError e: Error) { DispatchQueue.main.async { if self.mode != .off && !self.layered { self.retry() } } }
+    } catch { guard g == gen else { return }; if CGPreflightScreenCaptureAccess() { retry() } else { note = Glow.ask; set(.off) } } }
+  func stream(_ s: SCStream, didStopWithError e: Error) { DispatchQueue.main.async { if self.mode != .off { self.retry() } } }
   private var last: CVPixelBuffer?
   func stream(_ s: SCStream, didOutputSampleBuffer b: CMSampleBuffer, of t: SCStreamOutputType) {
     lock.lock(); beat = CACurrentMediaTime(); lock.unlock()
@@ -199,6 +193,7 @@ struct Panel: View { @ObservedObject var m: Model
   func modeB(_ t: String, _ k: Mode) -> some View { Button(t) { m.mode = k }.buttonStyle(Pill(on: m.mode == k)).accessibilityAddTraits(m.mode == k ? .isSelected : []) }
   var body: some View { ScrollView { VStack(alignment: .leading, spacing: 13) {
     HStack(spacing: 8) { Sunny(mode: m.mode).frame(width: 74, height: 74); VStack(alignment: .leading, spacing: 3) { Text("TCL GLOW").font(F(21, .black)); Text(m.note.isEmpty ? (m.mode == .off ? "zzz… sleeping" : m.mode == .light ? "awake! brightness only, exact colour" : String(format: "full power! room for %.1f×", m.room)) : m.note).font(F(10.5, .medium)).fixedSize(horizontal: false, vertical: true) }; Spacer(minLength: 0) }
+    if m.note == Glow.ask { Button("open Screen Recording settings") { CGRequestScreenCaptureAccess(); NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) }.buttonStyle(Pill(on: true)) }
     HStack(spacing: 9) { modeB("off", .off); modeB("light", .light); modeB("enhanced", .enhanced) }
     Card("BRIGHTNESS", open: true) { Row(t: "normal content", help: "", v: $m.p.gain, r: 0.5...2.6, d: 1.6, pct: false) }
     Card("PRESETS", Color(red: 1, green: 0.95, blue: 0.7), open: true) { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 9) { ForEach(PRESETS, id: \.0) { q in Button(q.0.lowercased()) { m.app?.apply(q.2) }.buttonStyle(Pill()).help(q.1) } }
