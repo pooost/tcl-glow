@@ -4,6 +4,8 @@ A small macOS menu bar app that makes normal content brighter on an HDR monitor 
 
 <img src="docs/panel.png" width="320" alt="The TCL Glow panel: modes, brightness, presets and local AI">
 
+> **Another monitor?** Get **[AnyGlow Screen](https://github.com/pooost/tcl-glow/releases/latest/download/AnyGlow-Screen.zip)**, the same app for every screen. See [below](#anyglow-screen-for-every-monitor).
+
 ## Modes
 
 | | Light | Enhanced |
@@ -16,9 +18,23 @@ Both capture the screen, run a Metal shader and show the result on top (measured
 
 The colour numbers are measured on the signal the Mac sends, not on the light leaving the monitor.
 
+## AnyGlow Screen, for every monitor
+
+<img src="docs/anyglow-screen.png" width="320" alt="The AnyGlow Screen panel: it shows the monitor's name, size, refresh rate and HDR state">
+
+It reads what your monitor tells the Mac about itself (name, size, HDR, peak brightness, refresh rate) and tunes itself to that.
+
+- **HDR monitors and XDR MacBooks**: brighter pages and HDR highlights, stronger or gentler depending on the panel. OLED gets gentler white pages.
+- **No HDR**: it cannot go brighter, but contrast, shadows, warmth, colour and sharpness work.
+- **Every screen keeps its own settings**, and you can choose which screen it works on.
+- **Local AI** looks at what is on screen and adjusts light and blacks. Nothing leaves the Mac.
+- **Phone match** works too, next to an open MacBook.
+
+Only tuned light, never colour: a monitor's colour error can't be known from its name. Only tried on a TCL 27C3A Pro (with and without HDR) and a MacBook Pro screen so far, so please report how it does on yours. Build it with `./build.sh any`.
+
 ## Download
 
-[TCL-Glow.zip](https://github.com/pooost/tcl-glow/releases/latest/download/TCL-Glow.zip) (Apple Silicon, macOS 15 or later). It is not checked by Apple, so macOS blocks it the first time: open it once, then System Settings → Privacy & Security → **Open Anyway**.
+[TCL-Glow.zip](https://github.com/pooost/tcl-glow/releases/latest/download/TCL-Glow.zip) or [AnyGlow-Screen.zip](https://github.com/pooost/tcl-glow/releases/latest/download/AnyGlow-Screen.zip) (Apple Silicon, macOS 15 or later). It is not checked by Apple, so macOS blocks it the first time: open it once, then System Settings → Privacy & Security → **Open Anyway**.
 
 ## Build
 

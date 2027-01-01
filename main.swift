@@ -46,7 +46,7 @@ fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture
   if (u.warm != 0) { float3 w = u.warm > 0 ? float3(1, 1 - .10 * u.warm, 1 - .32 * u.warm) : float3(1 + .18 * u.warm, 1 + .06 * u.warm, 1); c *= w; }
   { float3 x = clamp(c, 1e-4, 1.0); c *= float3(u.gr, u.gg, u.gb) * pow(x, float3(u.er, u.eg, u.eb)); }        // phone match: evens out the monitor's own tint
   float top = max(c.r, max(c.g, c.b)), knee = u.room * .85;    // near the panel limit: ease down all channels together, never clip one colour
-  if (u.boost > 0) { if (top > u.room) c *= u.room / top; }
+  if (u.boost > 0 || u.room < 1.02) { if (top > u.room) c *= u.room / top; }      // no headroom: leave white alone
   else if (top > knee) { float o = knee + (u.room - knee) * (1 - exp(-(top - knee) / (u.room - knee))); c *= o / top; }
   return float4(c, 1);
 }
@@ -64,7 +64,6 @@ let PRESETS: [(String, String, Params)] = [
   ("Night", "dim and warm", Params(gain: 1.0, high: 0.2, peak: 0.5, warm: 0.6)),
   ("Max", "everything the monitor allows", Params(gain: 2.2, high: 1, from: 0.45, black: 0.3, sharp: 0.15))]
 let P3L = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!, dev = MTLCreateSystemDefaultDevice()!, queue = dev.makeCommandQueue()!
-func tcl() -> NSScreen? { NSScreen.screens.first { $0.localizedName.contains("27C3A") } }
 func did(_ s: NSScreen) -> CGDirectDisplayID { s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! CGDirectDisplayID }
 func overlay(_ r: NSRect, _ level: Int) -> NSWindow {
   let w = NSWindow(contentRect: r, styleMask: .borderless, backing: .buffered, defer: false); w.level = NSWindow.Level(rawValue: level); w.ignoresMouseEvents = true; w.isReleasedWhenClosed = false; w.hasShadow = false; w.isOpaque = false; w.backgroundColor = .clear
@@ -90,7 +89,7 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
     let lib = try! dev.makeLibrary(source: SHADER, options: nil), d = MTLRenderPipelineDescriptor(); d.vertexFunction = lib.makeFunction(name: "vs"); d.fragmentFunction = lib.makeFunction(name: "fs"); d.colorAttachments[0].pixelFormat = .rgba16Float; pipe = try! dev.makeRenderPipelineState(descriptor: d)
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }; Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.think() } }
   // the room is what macOS allows right now; it falls when the brightness setting is raised, so it is re-read every second
-  private func tick() { guard mode != .off else { return }; guard let s = tcl() else { stop(); note = "TCL not connected"; changed(); return }; let r = Double(s.maximumExtendedDynamicRangeColorComponentValue); if abs(r - room) > 0.02 { room = max(1, r); push() }
+  private func tick() { guard mode != .off else { return }; guard let s = tcl() else { stop(); note = "\(MON) not connected"; changed(); return }; let r = head(s).now; if abs(r - room) > 0.02 { room = max(1, r); push() }
     if mode != .off { lock.lock(); let late = shown && CACurrentMediaTime() - beat > 2; lock.unlock(); if late { retry() } } }
   var gain: Double { get { p.gain } set { p.gain = newValue } }
   var high: Double { get { p.high } set { p.high = newValue } }
@@ -114,8 +113,10 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
   private var tries = [Double]()
   private func retry() { let now = CACurrentMediaTime(), m = mode; tries = tries.filter { now - $0 < 60 } + [now]; if tries.count > 3 { set(.off); note = "capture keeps stopping, switched off"; changed() } else { set(m) } }
   func stop() { gen += 1; mode = .off; win?.orderOut(nil); let s = stream; stream = nil; if let s { Task { try? await s.stopCapture() } }; win?.orderOut(nil); win = nil; lock.lock(); shown = false; lock.unlock(); work.async { self.layer = nil; self.pool = []; self.mips = nil; self.last = nil } }
-  func set(_ m: Mode) { stop(); work.sync {}; guard m != .off else { changed(); return }; guard CGPreflightScreenCaptureAccess() else { note = Glow.ask; changed(); return }; guard let s = tcl() else { note = "TCL not connected"; changed(); return }; mode = m; room = max(1, Double(s.maximumPotentialExtendedDynamicRangeColorComponentValue) > 1 ? max(1.0, Double(s.maximumExtendedDynamicRangeColorComponentValue)) : 1)
-    if s.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1 { note = "turn on HDR for the TCL in System Settings, Displays"; mode = .off; changed(); return }
+  func set(_ m: Mode) { stop(); work.sync {}; guard m != .off else { changed(); return }; guard CGPreflightScreenCaptureAccess() else { note = Glow.ask; changed(); return }; guard let s = tcl() else { note = "\(MON) not connected"; changed(); return }; mode = m; room = max(1, head(s).now)
+    #if !ANY
+    if head(s).max <= 1 { note = "turn on HDR for the TCL in System Settings, Displays"; mode = .off; changed(); return }
+    #endif
     let w = overlay(s.frame, NSWindow.Level.screenSaver.rawValue); win = w; let px = CGSize(width: s.frame.width * s.backingScaleFactor, height: s.frame.height * s.backingScaleFactor)
     do { layer = picture(w); size = px; w.alphaValue = 0; w.orderFrontRegardless(); Pin.window(w); push(); let g = gen; Task { @MainActor in await self.capture(s, px, w, g) } }
     changed() }
@@ -149,7 +150,7 @@ final class Glow: NSObject, SCStreamOutput, SCStreamDelegate {
 let COLS: [(String, Double, Double, Double)] = [("white",1,1,1),("grey50",0.5,0.5,0.5),("grey20",0.2,0.2,0.2),("red",0.8,0.2,0.2),("green",0.2,0.7,0.3),("skin",0.85,0.65,0.55),("blue",0.2,0.3,0.8),("black",0,0,0)]
 final class Pattern: NSView { override func draw(_ r: NSRect) { NSColor(white: 0.2, alpha: 1).setFill(); bounds.fill(); for (i, c) in COLS.enumerated() { NSColor(srgbRed: c.1, green: c.2, blue: c.3, alpha: 1).setFill(); NSRect(x: 300 + i * 60, y: 300, width: 60, height: 60).fill() } } }
 @MainActor func measure(_ glow: Glow) async {        // shows colour patches, reads the real composited light values back, compares them
-  guard let s = tcl() else { print("no TCL"); exit(1) }; let R = NSRect(x: s.frame.minX + 100, y: s.frame.minY + 100, width: 1080, height: 660), pw = overlay(R, NSWindow.Level.screenSaver.rawValue - 1); pw.contentView = Pattern(frame: NSRect(origin: .zero, size: R.size)); pw.orderFrontRegardless()
+  guard let s = tcl() else { print("no screen"); exit(1) }; let R = NSRect(x: s.frame.minX + 100, y: s.frame.minY + 100, width: 1080, height: 660), pw = overlay(R, NSWindow.Level.screenSaver.rawValue - 1); pw.contentView = Pattern(frame: NSRect(origin: .zero, size: R.size)); pw.orderFrontRegardless()
   func read() async -> [[Float]] { do { let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true), d = c.displays.first { $0.displayID == did(s) }!, f = SCStreamConfiguration(); f.captureDynamicRange = .hdrLocalDisplay; f.pixelFormat = kCVPixelFormatType_64RGBAHalf; f.colorSpaceName = CGColorSpace.displayP3_PQ; f.sourceRect = CGRect(x: 400, y: s.frame.height - 460, width: 480, height: 60); f.width = 480; f.height = 60; f.showsCursor = false
       let sb = try await SCScreenshotManager.captureSampleBuffer(contentFilter: SCContentFilter(display: d, excludingWindows: []), configuration: f); guard let p = CMSampleBufferGetImageBuffer(sb) else { return [] }; CVPixelBufferLockBaseAddress(p, .readOnly); defer { CVPixelBufferUnlockBaseAddress(p, .readOnly) }; let q = CVPixelBufferGetBaseAddress(p)!.advanced(by: 30 * CVPixelBufferGetBytesPerRow(p)).assumingMemoryBound(to: Float16.self); return COLS.indices.map { i in (0..<3).map { let p = pow(Double(q[(i * 60 + 30) * 4 + $0]), 1 / 78.84375); return Float(pow(max(p - 0.8359375, 0) / (18.8515625 - 18.6875 * p), 1 / 0.1593017578125) * 100) } } } catch { print("read failed", error); return [] } }
   func wait(_ t: Double) async { try? await Task.sleep(nanoseconds: UInt64(t * 1e9)) }
@@ -171,8 +172,9 @@ final class Model: ObservableObject {
   @Published var cal = Cal() { didSet { if !quiet, cal != oldValue { app?.setCal(cal) } } }
   @Published var note = ""
   @Published var room = 1.0
+  @Published var mon = Monitor()
   @Published var mine: [String: Params] = [:]
-  func load() { guard let g = app?.glow else { return }; quiet = true; if mode != g.mode { mode = g.mode }; if p != g.p { p = g.p }; if split != g.split { split = g.split }; says = g.aiSays; area = app?.D.bool(forKey: "shotArea") ?? false; if cal != g.cal { cal = g.cal }; note = g.note; room = g.room; if let d = app?.D.data(forKey: "mine"), let m = try? JSONDecoder().decode([String: Params].self, from: d) { mine = m }; quiet = false }
+  func load() { guard let g = app?.glow else { return }; quiet = true; if mode != g.mode { mode = g.mode }; if p != g.p { p = g.p }; if split != g.split { split = g.split }; says = g.aiSays; area = app?.D.bool(forKey: "shotArea") ?? false; if cal != g.cal { cal = g.cal }; note = g.note; room = g.room; if let s = tcl() { let n = Monitor(s); if n != mon { mon = n } }; if let d = app?.D.data(forKey: "mine"), let m = try? JSONDecoder().decode([String: Params].self, from: d) { mine = m }; quiet = false }
   func keep(_ n: String) { mine[n] = p; store() }
   func drop(_ n: String) { mine[n] = nil; store() }
   private func store() { if let d = try? JSONEncoder().encode(mine) { app?.D.set(d, forKey: "mine") } }
@@ -207,20 +209,34 @@ struct Panel: View { @ObservedObject var m: Model
   @State private var name = ""
   func modeB(_ t: String, _ k: Mode) -> some View { Button(t) { m.mode = k }.buttonStyle(Pill(on: m.mode == k)).accessibilityAddTraits(m.mode == k ? .isSelected : []) }
   var body: some View { ScrollView { VStack(alignment: .leading, spacing: 13) {
-    HStack(spacing: 8) { Sunny(mode: m.mode).frame(width: 74, height: 74); VStack(alignment: .leading, spacing: 3) { Text("TCL GLOW").font(F(21, .black)); Text(m.note.isEmpty ? (m.mode == .off ? "zzz… sleeping" : m.mode == .light ? "awake! brightness only, exact colour" : String(format: "full power! room for %.1f×", m.room)) : m.note).font(F(10.5, .medium)).fixedSize(horizontal: false, vertical: true) }; Spacer(minLength: 0) }
+    HStack(spacing: 8) { Sunny(mode: m.mode).frame(width: 74, height: 74); VStack(alignment: .leading, spacing: 3) { Text(NAME.uppercased()).font(F(NAME.count > 9 ? 17 : 21, .black)); Text(m.note.isEmpty ? (m.mode == .off ? "zzz… sleeping" : m.mode == .light ? "awake! brightness only, exact colour" : String(format: "full power! room for %.1f×", m.room)) : m.note).font(F(10.5, .medium)).fixedSize(horizontal: false, vertical: true) }; Spacer(minLength: 0) }
     if m.note == Glow.ask { Button("open Screen Recording settings") { CGRequestScreenCaptureAccess(); NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) }.buttonStyle(Pill(on: true)) }
     HStack(spacing: 9) { modeB("off", .off); modeB("light", .light); modeB("enhanced", .enhanced) }
+    #if ANY
+    Card("YOUR SCREEN", Color(red: 0.8, green: 0.93, blue: 1), open: true) {
+      if NSScreen.screens.count > 1 { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 9) { ForEach(NSScreen.screens, id: \.self) { s in Button(Monitor(s).builtin ? "Mac screen" : s.localizedName) { m.app?.pick(s) }.buttonStyle(Pill(on: tcl() == s)).accessibilityAddTraits(tcl() == s ? .isSelected : []) } } } else { Text(m.mon.name).font(F(12)) }
+      Text(m.mon.facts).font(F(10.5)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK)
+      Text(m.p == m.mon.tuned().p ? "auto: " + m.mon.tuned().why : "using your own settings").font(F(10, .medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK)
+      if m.mon.hdrAble && !m.mon.hdrOn && !m.mon.builtin { Button("turn on HDR: open Displays") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension")!) }.buttonStyle(Pill(on: true)) }
+      HStack(spacing: 9) { Button("auto tune") { m.app?.retune() }.buttonStyle(Pill(fill: SUN)); if !m.mon.builtin { Button(m.mon.oled ? "panel: OLED" : "panel: LCD") { let was = m.p == m.mon.tuned().p; m.app?.D.set(!m.mon.oled, forKey: "oled." + m.mon.key); if was { m.app?.retune() } else { m.load() } }.buttonStyle(Pill()).accessibilityLabel("panel type").accessibilityValue(m.mon.oled ? "OLED" : "LCD") } } }
+    #endif
     Card("BRIGHTNESS", open: true) { if m.p.boost == nil { Row(t: "normal content", help: "", v: $m.p.gain, r: 0.5...2.6, d: 1.6, pct: false) }
-      Button(m.p.boost == nil ? "SUPER BRIGHT: off" : "SUPER BRIGHT: on") { m.p.boost = m.p.boost == nil ? 0.2 : nil }.buttonStyle(Pill(on: m.p.boost != nil)).accessibilityLabel("super bright").accessibilityValue(m.p.boost == nil ? "off" : "on")
+      Button(m.p.boost == nil ? "SUPER BRIGHT: off" : "SUPER BRIGHT: on") { m.p.boost = m.p.boost == nil ? 0.2 : nil }.buttonStyle(Pill(on: m.p.boost != nil)).accessibilityLabel("super bright").accessibilityValue(m.p.boost == nil ? "off" : "on").disabled(!m.mon.hdrOn).opacity(m.mon.hdrOn ? 1 : 0.45)
       if let b = m.p.boost { Row(t: b <= Params.safe ? "power (safe)" : "power (wild!)", help: "", v: Binding(get: { m.p.boost ?? 0 }, set: { m.p.boost = $0 }), r: 0...1, d: 0.2); Text(b <= Params.safe ? "white is at the monitor's limit, colours stay close" : "even brighter, but pictures look paler and flatter").font(F(10, .medium)).foregroundStyle(INK).fixedSize(horizontal: false, vertical: true) } }
     Card("PRESETS", Color(red: 1, green: 0.95, blue: 0.7), open: true) { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 9) { ForEach(PRESETS, id: \.0) { q in Button(q.0.lowercased()) { m.app?.apply(q.2) }.buttonStyle(Pill()).help(q.1) } }
       if !m.mine.isEmpty { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 9) { ForEach(m.mine.keys.sorted(), id: \.self) { k in Button("♥ " + k) { if let q = m.mine[k] { m.app?.apply(q) } }.buttonStyle(Pill(fill: PINK)).contextMenu { Button("Delete") { m.drop(k) } } } } }
       HStack(spacing: 8) { TextField("name", text: $name, prompt: Text("name my look").foregroundStyle(INK.opacity(0.5))).textFieldStyle(.plain).font(F(11.5)).foregroundStyle(INK).padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.white)).overlay(Capsule().strokeBorder(INK, lineWidth: 2)); Button("♥ save") { let n = name.trimmingCharacters(in: .whitespaces); if !n.isEmpty { m.keep(n); name = "" } }.buttonStyle(Pill(fill: PINK)).frame(width: 84) } }
     Card("SCREENSHOT", open: true) { HStack(spacing: 9) { Button("whole screen") { m.area = false }.buttonStyle(Pill(on: !m.area)); Button("pick area") { m.area = true }.buttonStyle(Pill(on: m.area)) }; Text("⌃⌥⌘S copies it, silently. Add ⇧ for the other kind").font(F(10, .medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK) }
+    #if !ANY
     Card("COLOUR MATCH", Color(red: 0.8, green: 0.93, blue: 1), open: true) { let own = m.cal.g != [1, 1, 1]
       Button(own && m.cal.on ? "my TCL colours: on" : "my TCL colours: off") { if own { m.cal.on.toggle() } else { m.cal = .tcl } }.buttonStyle(Pill(on: own && m.cal.on)).accessibilityLabel("my TCL colours").accessibilityValue(own && m.cal.on ? "on" : "off")
       if m.mode == .off { Text("works while light or enhanced is on").font(F(10, .medium)).foregroundStyle(INK) } }
-    Card("PHONE MATCH", Color(red: 0.86, green: 1, blue: 0.86)) { Text("uses your iPhone to match the TCL's whites and greys to the MacBook").font(F(10, .medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK); Button("start") { m.app?.phoneMatch() }.buttonStyle(Pill(fill: SUN)); }
+    #endif
+    Card("PHONE MATCH", Color(red: 0.86, green: 1, blue: 0.86)) { Text("uses your iPhone to match the \(MON)'s whites and greys to the MacBook").font(F(10, .medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK); Button("start") { m.app?.phoneMatch() }.buttonStyle(Pill(fill: SUN));
+      #if ANY
+      if m.cal.g != [1, 1, 1] { Button(m.cal.on ? "my match: on" : "my match: off") { m.cal.on.toggle() }.buttonStyle(Pill(on: m.cal.on)) }
+      #endif
+    }
     if m.mode != .enhanced { Text("everything below needs enhanced ↑").font(F(10.5)).frame(maxWidth: .infinity) }
     Group {
       Card("LOCAL AI", Color(red: 0.8, green: 0.93, blue: 1), open: true) { Button(m.p.ai ? "on: watching the screen" : "off: tap to let it adjust") { m.p.ai.toggle() }.buttonStyle(Pill(on: m.p.ai)).accessibilityLabel("local AI").accessibilityValue(m.p.ai ? "on" : "off"); if m.p.ai { Text(m.says.isEmpty ? "looking…" : m.says).font(F(10, .medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(INK); Row(t: "strength", help: "moves light and blacks, never colour", v: $m.p.aiAmount, r: 0...1, d: 0.7) } }
@@ -238,25 +254,39 @@ final class App: NSObject, NSApplicationDelegate { var locked: Mode?;
     if CommandLine.arguments.contains("--simulate") { simulate(); print("cameras:", Eye.phones().map { $0.localizedName }); exit(0) }
     if let i = CommandLine.arguments.firstIndex(of: "--look") { for f in CommandLine.arguments[(i + 1)...] { if let im = NSImage(contentsOfFile: f)?.cgImage(forProposedRect: nil, context: nil, hints: nil) { let t = CACurrentMediaTime(), r = Glow.look(im); print((f as NSString).lastPathComponent, "->", r.kind, r.words, String(format: "%.0f ms", (CACurrentMediaTime() - t) * 1000)) } }; exit(0) }
     if CommandLine.arguments.contains("--measure") { Task { @MainActor in await measure(glow) }; return }
-    D.register(defaults: ["mode": "light", "lastOn": "light"]); if let d = D.data(forKey: "params"), let q = try? JSONDecoder().decode(Params.self, from: d) { glow.p = q }; if let d = D.data(forKey: "cal"), let q = try? JSONDecoder().decode(Cal.self, from: d) { glow.cal = q }; ui.app = self; ui.load()
+    D.register(defaults: ["mode": "light", "lastOn": "light"]); own(); 
+    #if ANY
+    D.register(defaults: ["mode": tcl().map { head($0).max > 1 } == true ? "enhanced" : "off", "lastOn": "enhanced"])
+    #endif
+    ui.app = self; ui.load()
     if CommandLine.arguments.contains("--controls") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.controls() } }
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item.button?.target = self; item.button?.action = #selector(tap); item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp]); glow.changed = { [weak self] in self?.draw(); self?.ui.load() }; draw(); glow.set(Mode(rawValue: D.string(forKey: "mode")!) ?? .light)
     let c = NSWorkspace.shared.notificationCenter; c.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { _ in self.resume = self.glow.mode; self.glow.set(.off) }; c.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.glow.mode == .off { self.glow.set(self.resume) } } }
-    func look() -> String { guard let t = tcl() else { return "" }; return "\(t.frame) \(t.backingScaleFactor) \(t.maximumPotentialExtendedDynamicRangeColorComponentValue > 1)" }; var size = look(); NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in let f = look(); if f != size { size = f; let m = Mode(rawValue: self.D.string(forKey: "mode")!) ?? .off; if !f.isEmpty { self.glow.note = ""; self.glow.set(m) } } }
+    func look() -> String { guard let t = tcl() else { return "" }; return "\(did(t)) \(t.frame) \(t.backingScaleFactor) \(head(t).max > 1)" }; var size = look(); NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in let f = look(); if f != size { size = f; self.own(); self.ui.load(); let m = Mode(rawValue: self.D.string(forKey: "mode")!) ?? .off; if !f.isEmpty { self.glow.note = ""; self.glow.set(m) } } }
     if let i = CommandLine.arguments.firstIndex(of: "--shot-test") { Shot.testFile = CommandLine.arguments[i + 1]; DispatchQueue.main.asyncAfter(deadline: .now() + 3) { let t = CACurrentMediaTime(); Shot.take(area: false, skip: self.glow.id) { print("shot failed") }; Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in if FileManager.default.fileExists(atPath: Shot.testFile!) { print(String(format: "shot ready in %.0f ms", (CACurrentMediaTime() - t) * 1000)); exit(0) } } } }
     if CommandLine.arguments.contains("--boards") { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.phoneMatch() }; DispatchQueue.main.asyncAfter(deadline: .now() + 6) { exit(0) } }
+    if CommandLine.arguments.contains("--tell") { for s in NSScreen.screens { let m = Monitor(s), t = m.tuned(); print(m.name, "|", m.key, "|", m.facts, "|", t.why, "| gain", t.p.gain, "high", t.p.high, "sharp", t.p.sharp, tcl() == s ? "| chosen" : "") }; exit(0) }
     var sp = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), { _, e, p in let me = Unmanaged<App>.fromOpaque(p!).takeUnretainedValue(); var k = EventHotKeyID(); GetEventParameter(e, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &k); if k.id == 1 { me.flip() } else { me.shoot(other: k.id == 3) }; return noErr }, 1, &sp, Unmanaged.passUnretained(self).toOpaque(), nil); RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x474C4F57, id: 1), GetApplicationEventTarget(), 0, &hot)
     for (i, x) in [(UInt32(2), 0), (UInt32(3), shiftKey)] { var h: EventHotKeyRef?; RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey | cmdKey | x), EventHotKeyID(signature: 0x474C4F57, id: i), GetApplicationEventTarget(), 0, &h) } }
   func shoot(other: Bool) { let area = D.bool(forKey: "shotArea") != other; Shot.take(area: area, skip: glow.mode == .off ? 0 : glow.id) { self.glow.note = "screenshots need Screen Recording permission"; self.ui.load() } }
   func choose(_ m: Mode) { glow.note = ""; if m != .off && !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }; D.set(m.rawValue, forKey: "mode"); if m != .off { D.set(m.rawValue, forKey: "lastOn") }; glow.set(m) }
   func flip() { choose(glow.mode == .off ? Mode(rawValue: D.string(forKey: "lastOn")!) ?? .light : .off) }
   let pop = NSPopover()
-  func draw() { item.button?.image = NSImage(systemSymbolName: glow.mode == .off ? "moon.zzz.fill" : glow.mode == .light ? "sun.max" : "sun.max.fill", accessibilityDescription: "TCL Glow") }
+  func draw() { item.button?.image = NSImage(systemSymbolName: glow.mode == .off ? "moon.zzz.fill" : glow.mode == .light ? "sun.max" : "sun.max.fill", accessibilityDescription: NAME) }
   @objc func tap() { if NSApp.currentEvent?.type == .rightMouseUp { flip() } else { controls() } }      // right-click = quick on / off
   func apply(_ q: Params) { var n = q; n.ai = glow.p.ai; n.aiAmount = glow.p.aiAmount; glow.p = n; save(); if glow.mode != .enhanced { choose(.enhanced) }; ui.load() }   // the AI switch stays as you set it
-  func save() { if let d = try? JSONEncoder().encode(glow.p) { D.set(d, forKey: "params") }; glow.push() }
+  func save() { if let d = try? JSONEncoder().encode(glow.p) { D.set(d, forKey: "params" + tail) }; glow.push() }
+  // every screen keeps its own settings in the AnyGlow build; a screen it has not met is tuned from what it says about itself
+  var tail = ""
+  func own() {
+    #if ANY
+    let m = tcl().map { Monitor($0) } ?? Monitor(); tail = "." + m.key + (m.hdrOn ? "" : ".sdr"); glow.p = m.tuned().p; glow.cal = Cal()
+    #endif
+    if let d = D.data(forKey: "params" + tail), let q = try? JSONDecoder().decode(Params.self, from: d) { glow.p = q }; if let d = D.data(forKey: "cal" + tail), let q = try? JSONDecoder().decode(Cal.self, from: d) { glow.cal = q } }
+  func pick(_ s: NSScreen) { let m = glow.mode; D.set(uuid(s), forKey: "screen"); own(); if m != .off { glow.set(m) }; ui.load() }
+  func retune() { D.removeObject(forKey: "params" + tail); own(); glow.push(); ui.load() }
   let ui = Model(); var eye: Eye?
-  func setCal(_ c: Cal) { glow.cal = c; if let d = try? JSONEncoder().encode(c) { D.set(d, forKey: "cal") }; glow.push(); ui.load() }
+  func setCal(_ c: Cal) { glow.cal = c; if let d = try? JSONEncoder().encode(c) { D.set(d, forKey: "cal" + tail) }; glow.push(); ui.load() }
   func phoneMatch() { guard eye == nil else { return }; pop.performClose(nil); let was = glow.mode; glow.set(.off); let e = Eye(); eye = e; e.done = { c in self.eye = nil; if let c { self.setCal(c); self.choose(.enhanced) } else { self.glow.set(was) } }; if let n = e.start() { eye = nil; glow.set(was); glow.note = n; ui.load() } }
   @objc func controls() { if pop.isShown { pop.performClose(nil); return }; ui.load(); if pop.contentViewController == nil { let h = NSHostingController(rootView: Panel(m: ui)); h.sizingOptions = []; pop.contentViewController = h; pop.contentSize = NSSize(width: 372, height: 660); pop.behavior = .transient; pop.appearance = NSAppearance(named: .aqua); }
     guard let b = item.button else { return }; NSApp.activate(ignoringOtherApps: true); pop.show(relativeTo: b.bounds, of: b, preferredEdge: .minY); pop.contentViewController?.view.window?.makeKey() }
