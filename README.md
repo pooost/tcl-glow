@@ -1,5 +1,7 @@
 # TCL Glow ☀️
 
+<img src="icons/tcl-glow.svg" width="110" alt="">
+
 A small macOS menu bar app that makes normal content brighter on an HDR monitor and adds HDR highlights. Made for the TCL 27C3A Pro.
 
 <img src="docs/panel.png" width="320" alt="The TCL Glow panel: modes, brightness, presets and local AI">
@@ -33,6 +35,8 @@ The app starts without recording anything, so macOS asks for nothing. You choose
 The colour numbers are measured on the signal the Mac sends, not on the light leaving the monitor. The recording-free curve can't be measured that way: macOS accepts it, but how it looks has to be judged by eye.
 
 ## AnyGlow Screen, for every monitor
+
+<img src="icons/anyglow-screen.svg" width="110" alt="">
 
 <img src="docs/anyglow-screen.png" width="320" alt="The AnyGlow Screen panel: it shows the monitor's name, size, refresh rate and HDR state">
 
