@@ -59,7 +59,7 @@ Needs an Apple Silicon Mac, macOS 15 or later and Xcode. Only tested on macOS 27
 open "TCL Glow.app"
 ```
 
-Turn on HDR for the monitor in System Settings → Displays. With recording on, the app needs Screen Recording permission; reopen it after allowing, and allow it again after each rebuild or update unless you sign with your own certificate (see `build.sh`). Nothing is saved or sent anywhere.
+Turn on HDR for the monitor in System Settings → Displays. With recording on, the app needs Screen Recording permission; reopen it after allowing, and if you build it yourself, sign with your own certificate (see `build.sh`) or macOS forgets the permission each time. Switched on but still not working? Remove the app from the list with **–** and open it again. Nothing is saved or sent anywhere.
 
 - Click the icon for the panel, right-click for on / off, or press ⌃⌥⌘B.
 - Another monitor: change `27C3A` in `tcl()` in `main.swift` to part of its name. Phone match expects a MacBook with its lid open.
