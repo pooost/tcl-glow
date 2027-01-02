@@ -39,7 +39,7 @@ The colour numbers are measured on the signal the Mac sends, not on the light le
 It reads what your monitor tells the Mac about itself (name, size, HDR, peak brightness, refresh rate) and tunes itself to that.
 
 - **HDR monitors and XDR MacBooks**: brighter pages and HDR highlights, stronger or gentler depending on the panel. OLED gets gentler white pages.
-- **No HDR**: it cannot go brighter, but contrast, shadows, warmth, colour and sharpness work.
+- **No HDR**: it cannot go brighter, but contrast, shadows and warmth work. Such a screen is never filmed, so it costs almost nothing.
 - **Every screen keeps its own settings**, and you can choose which screen it works on.
 - **Local AI** looks at what is on screen and adjusts light and blacks. Nothing leaves the Mac.
 - **Phone match** works too, next to an open MacBook.
@@ -85,6 +85,14 @@ Easiest: in the app, **COLOUR MATCH → my TCL colours** switches one real phone
 2. System Settings → Displays → choose the monitor → Color profile → **TCL 27C3A Pro matched**. Reopen System Settings if it is not in the list.
 
 It lowers blue and green to reach the match, so white is about 7% dimmer or a little more. It was made for one monitor in one picture mode, next to one MacBook: another unit can look wrong. Don't combine it with phone match in the app, or the correction is applied twice. To undo it, choose the monitor's own profile again. Not yet tested with HDR on.
+
+## It is on, but nothing gets brighter
+
+macOS only opens its extra brightness for something brighter than white. If it is closed, for example after a restart, the app asks with a tiny light in the bottom left corner for a few seconds. The light grows only if needed and goes away as soon as there is room.
+
+- If macOS still refuses, the panel says so. Lowering the screen's brightness a little in System Settings → Displays can help.
+- If the app goes off while you want it on, it starts itself again after 10 to 15 seconds.
+- `~/Library/Logs/TCL Glow.log` (or `AnyGlow Screen.log`) notes when it went on or off and why. It stays on your Mac and holds no pictures or window names.
 
 ## Good to know
 

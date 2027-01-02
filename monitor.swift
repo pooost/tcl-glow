@@ -8,7 +8,8 @@ let NAME = "AnyGlow Screen", MON = "monitor"
 let NAME = "TCL Glow", MON = "TCL"
 #endif
 let NOHDR = CommandLine.arguments.contains("--sdr")      // test: pretend the screen has no HDR
-func head(_ s: NSScreen) -> (now: Double, max: Double) { NOHDR ? (1, 1) : (Double(s.maximumExtendedDynamicRangeColorComponentValue), Double(s.maximumPotentialExtendedDynamicRangeColorComponentValue)) }
+let SHUT = UserDefaults.standard.double(forKey: "shut"), BORN = Date()      // test: -shut 4 pretends that macOS gives no extra brightness for the first 4 seconds
+func head(_ s: NSScreen) -> (now: Double, max: Double) { NOHDR ? (1, 1) : (SHUT > 0 && Date().timeIntervalSince(BORN) < SHUT ? 1 : Double(s.maximumExtendedDynamicRangeColorComponentValue), Double(s.maximumPotentialExtendedDynamicRangeColorComponentValue)) }
 
 struct Monitor: Equatable {
   var name = "", key = "", builtin = false, hdrOn = false, hdrAble = false, nits: Double?, hz = 0, inch = 0.0, ppi = 0.0, oled = false
